@@ -1,0 +1,23 @@
+{
+  "endpoint_url": "https://rgw.example.com",
+  "access_key": "YOUR_ACCESS_KEY",
+  "secret_key": "YOUR_SECRET_KEY",
+  "region": "us-east-1",
+  "no_verify_ssl": false,
+  "parallel": false,
+  "max_parallel": 4,
+  "test_timeout": 600,
+  "test_delay": 2,
+  "bucket_prefix": "test",
+  "cleanup": true,
+  "log_level": "INFO",
+  "tests": [],
+  "_comment_ocp": "OCP/OpenShift specific settings (optional)",
+  "ocp_mode": false,
+  "namespace": "openshift-storage",
+  "pod_name": "",
+  "account_name": "",
+  "num_users": 10,
+  "num_buckets": 10,
+  "version_count": 5
+}
