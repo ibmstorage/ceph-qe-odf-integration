@@ -18,6 +18,7 @@ from datetime import datetime
 import boto3
 import botocore
 from botocore.exceptions import ClientError
+from keycloak import Keycloak
 
 # Configure logging
 log = logging.getLogger(__name__)
@@ -212,7 +213,7 @@ class OCPRGWUserManager:
         """
         log.info(f"Deleting RGW user: {user_id}")
 
-        cmd_args = ["user", "rm", "--uid", user_id, "--rgw-realm", "my-store" "--rgw-zonegroup", "my-store", "--rgw-zone", "my-store"]
+        cmd_args = ["user", "rm", "--uid", user_id, "--rgw-realm", "my-store", "--rgw-zonegroup", "my-store", "--rgw-zone", "my-store"]
         if purge_data:
             cmd_args.append("--purge-data")
 
@@ -223,6 +224,73 @@ class OCPRGWUserManager:
                 self.created_users.remove(user_id)
         except Exception as e:
             log.warning(f"Error deleting user {user_id}: {e}")
+
+    def get_rgw_endpoint(self):
+        """
+        Auto-discover RGW endpoint from OCP routes or services.
+
+        Returns:
+            str: RGW endpoint URL or None if not found
+        """
+        try:
+            log.info(f"Auto-discovering RGW endpoint in namespace: {self.namespace}")
+
+            # Try to get routes
+            result = subprocess.run(
+                ["oc", "get", "route", "-n", self.namespace, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0:
+                routes = json.loads(result.stdout)
+
+                # Find RGW route
+                for item in routes.get("items", []):
+                    route_name = item.get("metadata", {}).get("name", "")
+                    if "rgw" in route_name.lower():
+                        host = item.get("spec", {}).get("host", "")
+                        if host:
+                            # Determine if it's HTTP or HTTPS
+                            tls = item.get("spec", {}).get("tls")
+                            protocol = "https" if tls else "http"
+                            endpoint_url = f"{protocol}://{host}"
+                            log.info(f"Discovered RGW endpoint from route: {endpoint_url}")
+                            return endpoint_url
+
+            # If no route found, try to get service
+            log.info("No RGW route found, trying to find RGW service...")
+            result = subprocess.run(
+                ["oc", "get", "service", "-n", self.namespace, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0:
+                services = json.loads(result.stdout)
+
+                # Find RGW service
+                for item in services.get("items", []):
+                    service_name = item.get("metadata", {}).get("name", "")
+                    if "rgw" in service_name.lower():
+                        # Get service cluster IP and port
+                        cluster_ip = item.get("spec", {}).get("clusterIP", "")
+                        ports = item.get("spec", {}).get("ports", [])
+
+                        if cluster_ip and ports:
+                            port = ports[0].get("port", 80)
+                            endpoint_url = f"http://{cluster_ip}:{port}"
+                            log.info(f"Discovered RGW service endpoint: {endpoint_url}")
+                            return endpoint_url
+
+            log.warning("Could not auto-discover RGW endpoint")
+            return None
+
+        except Exception as e:
+            log.error(f"Error discovering RGW endpoint: {e}")
+            return None
 
     def cleanup_users(self):
         """Delete all created users"""
@@ -392,14 +460,9 @@ class STSRoleTest:
                     {
                         "Effect": "Allow",
                         "Principal": {
-                            "Federated": "arn:aws:iam:::oidc-provider/localhost"
+                            "Federated": "arn:aws:iam:::oidc-provider/localhost:8180/realms/master"
                         },
                         "Action": ["sts:AssumeRoleWithWebIdentity"],
-                        "Condition": {
-                            "StringEquals": {
-                                "localhost:sub": "test-user"
-                            }
-                        }
                     }
                 ]
             }
@@ -758,7 +821,9 @@ class STSRoleTest:
 
         # Create a simple JWT token for testing (in production, this would be from OIDC provider)
         # For RGW testing, a simple token string may suffice depending on configuration
-        web_identity_token = "test-web-identity-token-12345"
+        # web_identity_token = "test-web-identity-token-12345"
+        keycloak1 = Keycloak()
+        web_identity_token = "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJCYXcycmFvNVJRZ1FoT3hmUFpmMFJLZnVrTWRHbGEwNTZZTjRlTGliTG13In0.eyJleHAiOjE3ODIyMDUyMjUsImlhdCI6MTc4MjIwMTYyNSwianRpIjoiYzIyNDBmMmItYTIyMy00NGM3LTkyMmItNDQ5NTk1YjU4ODUzIiwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MTgwL3JlYWxtcy9tYXN0ZXIiLCJhdWQiOlsiYWNjb3VudCIsIm1hc3Rlci1yZWFsbSJdLCJzdWIiOiIzMThhOThjZi0zNmFmLTRhN2MtOTRmOS0wZmIzYWMwMzE1NmYiLCJ0eXAiOiJCZWFyZXIiLCJhenAiOiJzdHNfY2xpZW50IiwiYWNyIjoiMSIsInJlYWxtX2FjY2VzcyI6eyJyb2xlcyI6WyJjcmVhdGUtcmVhbG0iLCJkZWZhdWx0LXJvbGVzLW1hc3RlciIsIm9mZmxpbmVfYWNjZXNzIiwiYWRtaW4iLCJ1bWFfYXV0aG9yaXphdGlvbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7Im1hc3Rlci1yZWFsbSI6eyJyb2xlcyI6WyJ2aWV3LXJlYWxtIiwidmlldy1pZGVudGl0eS1wcm92aWRlcnMiLCJtYW5hZ2UtaWRlbnRpdHktcHJvdmlkZXJzIiwiaW1wZXJzb25hdGlvbiIsImNyZWF0ZS1jbGllbnQiLCJtYW5hZ2UtdXNlcnMiLCJxdWVyeS1yZWFsbXMiLCJ2aWV3LWF1dGhvcml6YXRpb24iLCJxdWVyeS1jbGllbnRzIiwicXVlcnktdXNlcnMiLCJtYW5hZ2UtZXZlbnRzIiwibWFuYWdlLXJlYWxtIiwidmlldy1ldmVudHMiLCJ2aWV3LXVzZXJzIiwidmlldy1jbGllbnRzIiwibWFuYWdlLWF1dGhvcml6YXRpb24iLCJtYW5hZ2UtY2xpZW50cyIsInF1ZXJ5LWdyb3VwcyJdfSwiYWNjb3VudCI6eyJyb2xlcyI6WyJtYW5hZ2UtYWNjb3VudCIsIm1hbmFnZS1hY2NvdW50LWxpbmtzIiwidmlldy1wcm9maWxlIl19fSwic2NvcGUiOiJvcGVuaWQgZW1haWwgcHJvZmlsZSBzZXNzaW9uX3RhZ3Nfc2NvcGUgc2V0X2F1ZGllbmNlX3Njb3BlIiwiY2xpZW50SG9zdCI6IjEwLjg4LjAuMyIsImVtYWlsX3ZlcmlmaWVkIjpmYWxzZSwicHJlZmVycmVkX3VzZXJuYW1lIjoic2VydmljZS1hY2NvdW50LXN0c19jbGllbnQiLCJjbGllbnRBZGRyZXNzIjoiMTAuODguMC4zIiwiY2xpZW50X2lkIjoic3RzX2NsaWVudCJ9.tvxGxrMCCT0Jd5Mm5qir_I5EQGMvTzjT4mBZc6W_bVRCXFOtUdHRKf0bMrAJSTsttoCJs0FB9-MkfwJmGuGFZeYYmYsGgXPT4ze9LbO2VWa906qqW9K951jq92EUvke1EOz1rUS7jdjUIcP1TgL7wq1njyxljzogkEZw3lQmnstrMaR8ZZV6EMC188Xa52AAxlMh9wx-ldDkSrIgoe8IEhePeBLVXgq-9PqHvFhJSq40cHKHDzVozZ__Qj8VH6N3Gdt836z26P4xLKnv3yUv1W1erKRo-EZYMmnLQbqVA2mna7uB6N2qY5niAAGH-qkNQYXQvm4bO5U0fP-1wIRFqQ"
 
         # Test with full access role
         log.info("\n--- Test 1: AssumeRoleWithWebIdentity - Full Access ---")
@@ -875,20 +940,39 @@ def configure_logging(log_level):
 def main():
     """Main function"""
     parser = argparse.ArgumentParser(
-        description='Test RGW STS AssumeRole and AssumeRoleWithWebIdentity operations'
+        description='Test RGW STS AssumeRole and AssumeRoleWithWebIdentity operations',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Standard mode (requires endpoint and credentials)
+  %(prog)s --endpoint-url https://rgw.example.com --access-key KEY --secret-key SECRET
+
+  # OCP mode with manual endpoint (creates user only)
+  %(prog)s --endpoint-url https://rgw.example.com --use-ocp --ocp-namespace openshift-storage
+
+  # Full OCP mode (auto-discovers endpoint and creates user)
+  %(prog)s --ocp-mode --ocp-namespace openshift-storage
+
+  # Full OCP mode with custom namespace
+  %(prog)s --ocp-mode --namespace rook-ceph
+        """
+    )
+    parser.add_argument(
+        '--ocp-mode',
+        action='store_true',
+        help='Enable full OCP mode (auto-discovers RGW endpoint and creates test user)'
     )
     parser.add_argument(
         '--endpoint-url',
-        required=True,
-        help='RGW endpoint URL (e.g., https://rgw.example.com)'
+        help='RGW endpoint URL (required unless --ocp-mode is used)'
     )
     parser.add_argument(
         '--access-key',
-        help='Admin user access key (required unless --use-ocp is specified)'
+        help='Admin user access key (required unless --use-ocp or --ocp-mode is specified)'
     )
     parser.add_argument(
         '--secret-key',
-        help='Admin user secret key (required unless --use-ocp is specified)'
+        help='Admin user secret key (required unless --use-ocp or --ocp-mode is specified)'
     )
     parser.add_argument(
         '--region',
@@ -917,17 +1001,33 @@ def main():
         help='Create RGW user on OCP using oc utility (access-key and secret-key not required)'
     )
     parser.add_argument(
-        '--ocp-namespace',
+        '--namespace',
+        dest='ocp_namespace',
         default='openshift-storage',
         help='OCP namespace where Ceph/RGW is deployed (default: openshift-storage)'
+    )
+    parser.add_argument(
+        '--ocp-namespace',
+        dest='ocp_namespace',
+        help='(Deprecated: use --namespace) OCP namespace where Ceph/RGW is deployed'
     )
 
     args = parser.parse_args()
 
+    # Handle ocp-mode flag (sets use-ocp and enables endpoint discovery)
+    if args.ocp_mode:
+        args.use_ocp = True
+
     # Validate arguments
-    if not args.use_ocp:
+    if not args.use_ocp and not args.ocp_mode:
+        if not args.endpoint_url:
+            parser.error("--endpoint-url is required unless --ocp-mode or --use-ocp is specified")
         if not args.access_key or not args.secret_key:
-            parser.error("--access-key and --secret-key are required unless --use-ocp is specified")
+            parser.error("--access-key and --secret-key are required unless --ocp-mode or --use-ocp is specified")
+    elif not args.ocp_mode:
+        # --use-ocp mode still requires endpoint-url
+        if not args.endpoint_url:
+            parser.error("--endpoint-url is required with --use-ocp (use --ocp-mode for auto-discovery)")
 
     # Configure logging
     configure_logging(args.log_level)
@@ -935,14 +1035,44 @@ def main():
     log.info("=" * 80)
     log.info("RGW STS AssumeRole Test Script")
     log.info("=" * 80)
-    log.info(f"Endpoint URL: {args.endpoint_url}")
+
+    # Handle OCP mode - auto-discover endpoint if needed
+    endpoint_url = args.endpoint_url
+    if args.ocp_mode:
+        log.info("Mode: Full OCP Mode (auto-discovery enabled)")
+        log.info(f"OCP Namespace: {args.ocp_namespace}")
+
+        # Create OCP manager to discover endpoint
+        ocp_mgr = OCPRGWUserManager(namespace=args.ocp_namespace)
+
+        if not ocp_mgr.check_oc_available():
+            log.error("oc command not available. Install OpenShift CLI.")
+            sys.exit(1)
+
+        if not ocp_mgr.find_toolbox_pod():
+            log.error("Ceph toolbox pod not found.")
+            sys.exit(1)
+
+        # Discover endpoint
+        if not endpoint_url:
+            log.info("Auto-discovering RGW endpoint...")
+            endpoint_url = ocp_mgr.get_rgw_endpoint()
+            if not endpoint_url:
+                log.error("Could not auto-discover RGW endpoint. Please specify --endpoint-url manually.")
+                sys.exit(1)
+            log.info(f"Discovered endpoint: {endpoint_url}")
+        else:
+            log.info(f"Using provided endpoint: {endpoint_url}")
+    elif args.use_ocp:
+        log.info("Mode: OCP (user creation only)")
+        log.info(f"OCP Namespace: {args.ocp_namespace}")
+        log.info(f"Endpoint URL: {endpoint_url}")
+    else:
+        log.info("Mode: Standard (using provided credentials)")
+        log.info(f"Endpoint URL: {endpoint_url}")
+
     log.info(f"Region: {args.region}")
     log.info(f"Log Level: {args.log_level}")
-    if args.use_ocp:
-        log.info(f"Mode: OCP (will create RGW user)")
-        log.info(f"OCP Namespace: {args.ocp_namespace}")
-    else:
-        log.info(f"Mode: Standard (using provided credentials)")
     log.info("=" * 80)
 
     # Disable SSL warnings for self-signed certificates
@@ -953,7 +1083,7 @@ def main():
     try:
         # Initialize test
         test = STSRoleTest(
-            endpoint_url=args.endpoint_url,
+            endpoint_url=endpoint_url,
             access_key=args.access_key,
             secret_key=args.secret_key,
             region=args.region,

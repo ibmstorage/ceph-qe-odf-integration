@@ -2,6 +2,8 @@
 """
 Script to perform RGW operations using AWS CLI and boto3.
 Creates accounts, users, buckets, and performs object operations.
+
+Supports both standalone RGW and OpenShift/ODF RGW endpoints.
 """
 
 import argparse
@@ -29,6 +31,173 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 log = logging.getLogger(__name__)
+
+
+# ============================================================================
+# OCP/ODF Helper Functions
+# ============================================================================
+
+
+def find_ceph_tools_pod(namespace=None):
+    """
+    Find ceph-tools pod in OpenShift cluster.
+
+    Args:
+        namespace (str): Specific namespace to search, or None to search all
+
+    Returns:
+        tuple: (pod_name, namespace) or (None, None) if not found
+    """
+    try:
+        log.info("Searching for ceph-tools pod in OCP cluster...")
+
+        if namespace:
+            # Search in specific namespace
+            cmd = ["oc", "get", "pods", "-n", namespace, "-o", "json"]
+        else:
+            # Search all namespaces
+            cmd = ["oc", "get", "pods", "-A", "-o", "json"]
+
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+        pods_data = json.loads(result.stdout)
+
+        for item in pods_data.get("items", []):
+            pod_name = item.get("metadata", {}).get("name", "")
+            pod_namespace = item.get("metadata", {}).get("namespace", "")
+
+            if "ceph-tools" in pod_name.lower():
+                log.info(f"Found ceph-tools pod: {pod_name} in namespace: {pod_namespace}")
+                return pod_name, pod_namespace
+
+        log.warning("No ceph-tools pod found")
+        return None, None
+
+    except subprocess.CalledProcessError as e:
+        log.error(f"Failed to find ceph-tools pod: {e.stderr}")
+        return None, None
+    except Exception as e:
+        log.error(f"Error finding ceph-tools pod: {str(e)}")
+        return None, None
+
+
+def get_rgw_endpoint(namespace):
+    """
+    Get RGW endpoint URL from OpenShift routes or services.
+
+    Args:
+        namespace (str): Namespace to search for RGW endpoint
+
+    Returns:
+        str: RGW endpoint URL or None if not found
+    """
+    try:
+        log.info(f"Discovering RGW endpoint in namespace: {namespace}")
+
+        # Try to find route first (preferred for external access)
+        cmd = ["oc", "get", "route", "-n", namespace, "-o", "json"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+        routes_data = json.loads(result.stdout)
+
+        for item in routes_data.get("items", []):
+            route_name = item.get("metadata", {}).get("name", "")
+            spec = item.get("spec", {})
+            to_name = spec.get("to", {}).get("name", "")
+
+            if "rgw" in route_name.lower() or "rgw" in to_name.lower():
+                host = spec.get("host", "")
+                tls = spec.get("tls", {})
+                protocol = "https" if tls else "http"
+                endpoint = f"{protocol}://{host}"
+                log.info(f"Found RGW route: {endpoint}")
+                return endpoint
+
+        # If no route found, try to find service
+        log.info("No RGW route found, checking services...")
+        cmd = ["oc", "get", "svc", "-n", namespace, "-o", "json"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+        services_data = json.loads(result.stdout)
+
+        for item in services_data.get("items", []):
+            svc_name = item.get("metadata", {}).get("name", "")
+            if "rgw" in svc_name.lower():
+                spec = item.get("spec", {})
+                cluster_ip = spec.get("clusterIP", "")
+                ports = spec.get("ports", [])
+
+                if ports and cluster_ip:
+                    port = ports[0].get("port", 80)
+                    endpoint = f"http://{cluster_ip}:{port}"
+                    log.info(f"Found RGW service: {endpoint}")
+                    log.warning("Using cluster-internal service IP - may not be accessible externally")
+                    return endpoint
+
+        log.error("No RGW endpoint found in routes or services")
+        return None
+
+    except subprocess.CalledProcessError as e:
+        log.error(f"Failed to get RGW endpoint: {e.stderr}")
+        return None
+    except Exception as e:
+        log.error(f"Error getting RGW endpoint: {str(e)}")
+        return None
+
+
+def create_rgw_user_ocp(pod_name, namespace, user_id, display_name):
+    """
+    Create RGW user via radosgw-admin in OCP pod.
+
+    Args:
+        pod_name (str): Name of ceph-tools pod
+        namespace (str): Namespace of the pod
+        user_id (str): User ID to create
+        display_name (str): Display name for the user
+
+    Returns:
+        dict: User credentials with access_key and secret_key, or None if failed
+    """
+    try:
+        log.info(f"Creating RGW user '{user_id}' via OCP pod {pod_name}...")
+
+        rgw_cmd = (
+            f"radosgw-admin user create --uid={user_id} --display-name='{display_name}'"
+        )
+        oc_cmd = ["oc", "rsh", "-n", namespace, pod_name, "bash", "-c", rgw_cmd]
+
+        result = subprocess.run(oc_cmd, capture_output=True, text=True, check=True, timeout=60)
+        user_data = json.loads(result.stdout)
+
+        keys = user_data.get("keys", [])
+        if keys:
+            access_key = keys[0].get("access_key")
+            secret_key = keys[0].get("secret_key")
+            log.info(f"User created successfully")
+            log.info(f"  User ID: {user_id}")
+            log.info(f"  Access Key: {access_key}")
+            log.info(f"  Secret Key: {secret_key}")
+            return {
+                "user_id": user_id,
+                "access_key": access_key,
+                "secret_key": secret_key,
+                "display_name": display_name,
+            }
+
+        log.error("No keys found in user creation response")
+        return None
+
+    except subprocess.CalledProcessError as e:
+        log.error(f"Failed to create RGW user: {e.stderr}")
+        return None
+    except json.JSONDecodeError as e:
+        log.error(f"Failed to parse radosgw-admin output: {e}")
+        return None
+    except Exception as e:
+        log.error(f"Error creating RGW user: {str(e)}")
+        return None
+
+
+# ============================================================================
+# Core RGW Functions
+# ============================================================================
 
 
 def generate_random_string(length=8):
@@ -94,6 +263,78 @@ def create_rgw_user_radosgw_admin(
     except Exception as e:
         log.error(f"Error creating user {uid}: {str(e)}")
         return None
+
+
+def configure_awscli(access_key, secret_key, endpoint=None, profile="default", region="us-east-1"):
+    """
+    Configure AWS CLI with the provided credentials.
+
+    Args:
+        access_key (str): AWS/RGW access key
+        secret_key (str): AWS/RGW secret key
+        endpoint (str): Optional endpoint URL for RGW
+        profile (str): AWS profile name (default: 'default')
+        region (str): AWS region (default: 'us-east-1')
+
+    Returns:
+        bool: True if configuration successful, False otherwise
+    """
+    try:
+        log.info(f"Configuring AWS CLI with profile '{profile}'...")
+
+        # Configure access key
+        subprocess.run(
+            ["aws", "configure", "set", "aws_access_key_id", access_key, "--profile", profile],
+            check=True,
+            capture_output=True
+        )
+
+        # Configure secret key
+        subprocess.run(
+            ["aws", "configure", "set", "aws_secret_access_key", secret_key, "--profile", profile],
+            check=True,
+            capture_output=True
+        )
+
+        # Configure region
+        subprocess.run(
+            ["aws", "configure", "set", "region", region, "--profile", profile],
+            check=True,
+            capture_output=True
+        )
+
+        # Configure output format
+        subprocess.run(
+            ["aws", "configure", "set", "output", "json", "--profile", profile],
+            check=True,
+            capture_output=True
+        )
+
+        # If endpoint is provided, configure it
+        if endpoint:
+            # Create/update config file to include endpoint
+            home_dir = os.path.expanduser("~")
+            config_file = os.path.join(home_dir, ".aws", "config")
+
+            os.makedirs(os.path.dirname(config_file), exist_ok=True)
+
+            # Note: aws configure doesn't support setting endpoint directly
+            # Users will need to use --endpoint-url flag or set it in config manually
+            log.info(f"RGW Endpoint: {endpoint}")
+            log.info(f"Use '--endpoint-url {endpoint}' flag with AWS CLI commands")
+
+        log.info(f"AWS CLI configured successfully with profile '{profile}'")
+        log.info(f"Access Key: {access_key}")
+        log.info(f"Test with: aws s3 ls --profile {profile}" + (f" --endpoint-url {endpoint}" if endpoint else ""))
+
+        return True
+
+    except subprocess.CalledProcessError as e:
+        log.error(f"Failed to configure AWS CLI: {e}")
+        return False
+    except Exception as e:
+        log.error(f"Unexpected error while configuring AWS CLI: {str(e)}")
+        return False
 
 
 def create_s3_client(endpoint_url, access_key, secret_key, region="us-east-1", verify_ssl=True):
@@ -443,17 +684,92 @@ def run_workflow(args):
     """
     results = {"users_created": 0, "buckets_created": 0, "objects_uploaded": 0, "objects_downloaded": 0}
 
+    # OCP Mode: Auto-discover endpoint and create user if needed
+    if args.ocp_mode:
+        log.info("=" * 80)
+        log.info("OCP Mode: Auto-discovering RGW endpoint")
+        log.info("=" * 80)
+
+        # Check if oc is available
+        try:
+            subprocess.run(
+                ["oc", "whoami"], capture_output=True, check=True, timeout=10
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            log.error("OC CLI not found or not logged in")
+            log.error("Please install OC CLI and login to your cluster:")
+            log.error("  oc login <server> --token <token>")
+            return False
+
+        # Find ceph-tools pod
+        pod_name, namespace = find_ceph_tools_pod(args.namespace)
+        if not pod_name:
+            log.error("Failed to find ceph-tools pod. Ensure you're logged into OCP cluster.")
+            log.error("Run: oc login <server> --token <token>")
+            return False
+
+        args.pod_name = pod_name
+        args.namespace = namespace
+
+        # Get RGW endpoint
+        if not args.endpoint_url:
+            endpoint = get_rgw_endpoint(namespace)
+            if not endpoint:
+                log.error("Failed to discover RGW endpoint")
+                return False
+            args.endpoint_url = endpoint
+
+        # Create user if requested
+        if args.create_user:
+            user_id = args.rgw_user or f"test-user-{generate_random_string(8)}"
+            display_name = f"Test User {user_id}"
+
+            user_creds = create_rgw_user_ocp(pod_name, namespace, user_id, display_name)
+            if not user_creds:
+                log.error("Failed to create RGW user")
+                return False
+
+            args.access_key = user_creds["access_key"]
+            args.secret_key = user_creds["secret_key"]
+            args.rgw_user = user_id
+
+        log.info("=" * 80)
+        log.info("OCP Configuration:")
+        log.info(f"  Namespace: {namespace}")
+        log.info(f"  Pod: {pod_name}")
+        log.info(f"  Endpoint: {args.endpoint_url}")
+        if args.create_user:
+            log.info(f"  User: {args.rgw_user}")
+            log.info(f"  Access Key: {args.access_key}")
+        log.info("=" * 80)
+
     # Create S3 client if using boto3
     s3_client = None
     if args.use_boto3:
         if not BOTO3_AVAILABLE:
             log.error("boto3 is required for --use-boto3 option")
             return False
+
+        if not args.access_key or not args.secret_key:
+            log.error("--access-key and --secret-key are required for boto3")
+            return False
+
         s3_client = create_s3_client(
             args.endpoint_url, args.access_key, args.secret_key, args.region, not args.no_verify_ssl
         )
         if not s3_client:
             return False
+
+    # Configure AWS CLI if we have credentials and not using boto3
+    if args.access_key and args.secret_key and not args.use_boto3:
+        log.info("Configuring AWS CLI...")
+        configure_awscli(
+            args.access_key,
+            args.secret_key,
+            args.endpoint_url,
+            args.profile,
+            args.region,
+        )
 
     # Step 1: Create regular users
     if args.create_users > 0:
@@ -464,8 +780,8 @@ def run_workflow(args):
             display_name = f"User {i + 1}"
             email = f"{user_id}@example.com" if args.include_email else None
 
-            user_creds = create_rgw_user_radosgw_admin(
-                user_id, display_name, args.pod_name, args.namespace, email
+            user_creds = create_rgw_user_ocp(
+                args.pod_name, args.namespace, user_id, display_name
             )
 
             if user_creds:
@@ -475,6 +791,10 @@ def run_workflow(args):
                 log.warning(f"Failed to create user: {user_id}")
 
         log.info(f"Created {results['users_created']} users successfully")
+        configure_awscli(
+            users[2]["access_key"],
+            users[2]["secret_key"],
+        )
 
         # Save user credentials
         if users and args.save_credentials:
@@ -493,7 +813,7 @@ def run_workflow(args):
             if args.use_boto3:
                 success = create_bucket_boto3(s3_client, bucket_name)
             else:
-                success = create_bucket_awscli(args.endpoint_url, bucket_name, args.profile)
+                success = create_bucket_awscli(endpoint, bucket_name)
 
             if success:
                 buckets.append(bucket_name)
@@ -598,10 +918,47 @@ def run_workflow(args):
 
 def main():
     """Main function."""
-    parser = argparse.ArgumentParser(description="Perform RGW operations using AWS CLI and boto3")
+    parser = argparse.ArgumentParser(
+        description="Perform RGW operations using AWS CLI and boto3",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Standard mode with existing credentials
+  %(prog)s --endpoint-url http://rgw:8080 --access-key KEY --secret-key SECRET --use-boto3
+
+  # OCP mode with auto-discovery and user creation
+  %(prog)s --ocp-mode --create-user --use-boto3
+
+  # OCP mode with specific namespace
+  %(prog)s --ocp-mode --create-user --namespace openshift-storage --use-boto3
+
+  # Create users and buckets only (no objects)
+  %(prog)s --endpoint-url http://rgw:8080 --access-key KEY --secret-key SECRET \\
+           --create-buckets 5 --upload-objects 0 --use-boto3
+        """,
+    )
+
+    # OCP/ODF Mode
+    ocp_group = parser.add_argument_group("OCP/ODF Options")
+    ocp_group.add_argument(
+        "--ocp-mode",
+        action="store_true",
+        help="Enable OCP mode with auto-discovery of RGW endpoint",
+    )
+
+    ocp_group.add_argument(
+        "--create-user",
+        action="store_true",
+        help="Create RGW user via radosgw-admin (requires OCP mode or pod/namespace)",
+    )
+
+    ocp_group.add_argument(
+        "--rgw-user",
+        help="RGW user ID to create (default: auto-generate)",
+    )
 
     # Connection parameters
-    parser.add_argument("--endpoint-url", "-e", required=True, help="RGW endpoint URL")
+    parser.add_argument("--endpoint-url", "-e", help="RGW endpoint URL (required unless --ocp-mode)")
 
     parser.add_argument("--access-key", "-a", help="Access key for authentication")
 
@@ -704,9 +1061,30 @@ def main():
     # Set log level
     log.setLevel(getattr(logging, args.log_level))
 
-    # Validate authentication
-    if args.use_boto3 and (not args.access_key or not args.secret_key):
-        parser.error("--access-key and --secret-key are required when using --use-boto3")
+    # Validate OCP mode
+    if args.ocp_mode:
+        # In OCP mode, endpoint and credentials can be auto-discovered
+        pass
+    else:
+        # In standard mode, endpoint is required
+        if not args.endpoint_url:
+            parser.error("--endpoint-url is required (or use --ocp-mode for auto-discovery)")
+
+    # Validate authentication for boto3
+    if args.use_boto3 and not args.ocp_mode and not args.create_user:
+        if not args.access_key or not args.secret_key:
+            parser.error(
+                "--access-key and --secret-key are required when using --use-boto3 "
+                "(or use --ocp-mode --create-user)"
+            )
+
+    # Validate create-user requirements
+    if args.create_user and not args.ocp_mode:
+        if not args.pod_name or not args.namespace:
+            parser.error(
+                "--create-user requires either --ocp-mode (auto-discovery) "
+                "or both --pod-name and --namespace"
+            )
 
     # Validate pod parameters for user creation
     if args.create_users > 0:

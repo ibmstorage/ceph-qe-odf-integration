@@ -21,6 +21,7 @@ Dependencies:
 import argparse
 import json
 import logging
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -55,6 +56,155 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 log = logging.getLogger(__name__)
+
+
+# OCP Helper Functions
+def discover_rgw_endpoint_ocp(namespace="openshift-storage"):
+    """
+    Auto-discover RGW endpoint from OCP routes or services.
+
+    Args:
+        namespace (str): OCP namespace where RGW is deployed
+
+    Returns:
+        str: RGW endpoint URL or None if not found
+    """
+    try:
+        log.info(f"Auto-discovering RGW endpoint in OCP namespace: {namespace}")
+
+        # Try to get routes
+        result = subprocess.run(
+            ["oc", "get", "route", "-n", namespace, "-o", "json"],
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+
+        if result.returncode == 0:
+            routes = json.loads(result.stdout)
+
+            # Find RGW route
+            for item in routes.get("items", []):
+                route_name = item.get("metadata", {}).get("name", "")
+                if "rgw" in route_name.lower():
+                    host = item.get("spec", {}).get("host", "")
+                    if host:
+                        # Determine if it's HTTP or HTTPS
+                        tls = item.get("spec", {}).get("tls")
+                        protocol = "https" if tls else "http"
+                        endpoint_url = f"{protocol}://{host}"
+                        log.info(f"Discovered RGW endpoint from route: {endpoint_url}")
+                        return endpoint_url
+
+        # If no route found, try to get service
+        log.info("No RGW route found, trying to find RGW service...")
+        result = subprocess.run(
+            ["oc", "get", "service", "-n", namespace, "-o", "json"],
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+
+        if result.returncode == 0:
+            services = json.loads(result.stdout)
+
+            # Find RGW service
+            for item in services.get("items", []):
+                service_name = item.get("metadata", {}).get("name", "")
+                if "rgw" in service_name.lower():
+                    # Get service cluster IP and port
+                    cluster_ip = item.get("spec", {}).get("clusterIP", "")
+                    ports = item.get("spec", {}).get("ports", [])
+
+                    if cluster_ip and ports:
+                        port = ports[0].get("port", 80)
+                        endpoint_url = f"http://{cluster_ip}:{port}"
+                        log.info(f"Discovered RGW service endpoint: {endpoint_url}")
+                        return endpoint_url
+
+        log.warning("Could not auto-discover RGW endpoint")
+        return None
+
+    except Exception as e:
+        log.error(f"Error discovering RGW endpoint: {e}")
+        return None
+
+
+def create_rgw_user_ocp(namespace="openshift-storage", user_id=None):
+    """
+    Create RGW user via radosgw-admin in OCP.
+
+    Args:
+        namespace (str): OCP namespace where Ceph is deployed
+        user_id (str): User ID to create (auto-generated if None)
+
+    Returns:
+        dict: User credentials (access_key, secret_key) or None if failed
+    """
+    try:
+        # Generate user ID if not provided
+        if not user_id:
+            user_id = f"cors-test-user-{int(time.time())}"
+
+        log.info(f"Creating RGW user via radosgw-admin: {user_id}")
+
+        # Find ceph-tools pod
+        result = subprocess.run(
+            ["oc", "get", "pods", "-n", namespace, "-l", "app=rook-ceph-tools",
+             "-o", "jsonpath={.items[0].metadata.name}"],
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+
+        if result.returncode != 0 or not result.stdout.strip():
+            log.error("Ceph tools pod not found")
+            return None
+
+        toolbox_pod = result.stdout.strip()
+        log.info(f"Found ceph-tools pod: {toolbox_pod}")
+
+        # Create user
+        create_cmd = [
+            "oc", "exec", "-n", namespace, toolbox_pod, "--",
+            "radosgw-admin", "user", "create",
+            "--uid", user_id,
+            "--display-name", f"CORS Test User {user_id}",
+            "--access-key", f"test-{user_id}",
+            "--secret-key", f"secret-{user_id}"
+        ]
+
+        result = subprocess.run(
+            create_cmd,
+            capture_output=True,
+            text=True,
+            timeout=60
+        )
+
+        if result.returncode == 0:
+            # Parse user info
+            user_info = json.loads(result.stdout)
+            keys = user_info.get("keys", [])
+
+            if keys:
+                access_key = keys[0]["access_key"]
+                secret_key = keys[0]["secret_key"]
+
+                log.info(f"Created RGW user: {user_id}")
+                log.info(f"  Access Key: {access_key}")
+
+                return {
+                    "user_id": user_id,
+                    "access_key": access_key,
+                    "secret_key": secret_key
+                }
+        else:
+            log.error(f"Failed to create user: {result.stderr}")
+            return None
+
+    except Exception as e:
+        log.error(f"Error creating RGW user: {e}")
+        return None
 
 
 class CORSTest:
@@ -576,14 +726,50 @@ def run_cors_tests(args):
 
 def main():
     """Main function."""
-    parser = argparse.ArgumentParser(description="Test Ceph RGW CORS functionality")
+    parser = argparse.ArgumentParser(
+        description="Test Ceph RGW CORS functionality",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Standard mode (requires endpoint and credentials)
+  %(prog)s --endpoint-url https://rgw.example.com --access-key KEY --secret-key SECRET
+
+  # OCP mode (auto-discovers endpoint and creates user)
+  %(prog)s --ocp-mode --namespace openshift-storage
+
+  # OCP mode with custom namespace
+  %(prog)s --ocp-mode --namespace rook-ceph
+        """
+    )
+
+    # OCP mode options
+    parser.add_argument(
+        "--ocp-mode",
+        action="store_true",
+        help="Enable OCP mode (auto-discovers RGW endpoint and creates test user)"
+    )
+
+    parser.add_argument(
+        "--namespace",
+        default="openshift-storage",
+        help="OCP namespace for Ceph/RGW (default: openshift-storage)"
+    )
 
     # Connection parameters
-    parser.add_argument("--endpoint-url", "-e", required=True, help="RGW endpoint URL")
+    parser.add_argument(
+        "--endpoint-url", "-e",
+        help="RGW endpoint URL (required unless --ocp-mode is used)"
+    )
 
-    parser.add_argument("--access-key", "-a", required=True, help="Access key for authentication")
+    parser.add_argument(
+        "--access-key", "-a",
+        help="Access key for authentication (required unless --ocp-mode is used)"
+    )
 
-    parser.add_argument("--secret-key", "-k", required=True, help="Secret key for authentication")
+    parser.add_argument(
+        "--secret-key", "-k",
+        help="Secret key for authentication (required unless --ocp-mode is used)"
+    )
 
     parser.add_argument("--region", "-r", default="us-east-1", help="AWS region (default: us-east-1)")
 
@@ -617,6 +803,15 @@ def main():
 
     args = parser.parse_args()
 
+    # Validate arguments
+    if not args.ocp_mode:
+        if not args.endpoint_url:
+            parser.error("--endpoint-url is required unless --ocp-mode is specified")
+        if not args.access_key:
+            parser.error("--access-key is required unless --ocp-mode is specified")
+        if not args.secret_key:
+            parser.error("--secret-key is required unless --ocp-mode is specified")
+
     # Set log level
     log.setLevel(getattr(logging, args.log_level))
 
@@ -634,6 +829,45 @@ def main():
         log.warning(
             "requests-aws4auth not available. REST API requests will be unsigned. Install with: pip3 install requests-aws4auth"
         )
+
+    # Handle OCP mode - auto-discover endpoint and create user
+    if args.ocp_mode:
+        log.info("=" * 80)
+        log.info("OCP MODE ENABLED - Auto-discovering RGW and creating test user")
+        log.info("=" * 80)
+
+        # Discover RGW endpoint
+        endpoint_url = discover_rgw_endpoint_ocp(args.namespace)
+        if not endpoint_url:
+            if args.endpoint_url:
+                log.warning("Auto-discovery failed, using provided --endpoint-url")
+                endpoint_url = args.endpoint_url
+            else:
+                log.error("Could not discover RGW endpoint and no --endpoint-url provided")
+                sys.exit(1)
+
+        args.endpoint_url = endpoint_url
+
+        # Create test user
+        user_creds = create_rgw_user_ocp(args.namespace)
+        if not user_creds:
+            if args.access_key and args.secret_key:
+                log.warning("User creation failed, using provided credentials")
+            else:
+                log.error("Could not create RGW user and no credentials provided")
+                sys.exit(1)
+        else:
+            args.access_key = user_creds["access_key"]
+            args.secret_key = user_creds["secret_key"]
+
+        # Auto-enable SSL verification skip for OCP (often self-signed certs)
+        if not args.no_verify_ssl:
+            log.info("OCP mode: Automatically disabling SSL verification")
+            args.no_verify_ssl = True
+
+        log.info(f"Using RGW endpoint: {args.endpoint_url}")
+        log.info(f"Using access key: {args.access_key}")
+        log.info("=" * 80)
 
     # Run tests
     try:

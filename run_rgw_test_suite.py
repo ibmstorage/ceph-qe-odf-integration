@@ -64,30 +64,69 @@ class TestResult:
         output = self.stdout + self.stderr
         lines = output.split("\n")
 
+        # Track different test result indicators
+        test_pass_count = 0
+        test_fail_count = 0
+
         for line in lines:
-            # Look for test summary lines
-            if "Total tests:" in line or "Total:" in line:
+            # Look for test summary lines (various formats)
+            if "Total tests:" in line or "Total:" in line or "Total operations:" in line:
                 try:
-                    self.test_stats["total"] = int(line.split(":")[-1].strip())
+                    # Extract number after colon
+                    value = line.split(":")[-1].strip()
+                    # Handle cases like "Total: 15" or "Total tests: 15"
+                    self.test_stats["total"] = int(value)
                 except (ValueError, IndexError):
                     pass
-            elif "Passed:" in line:
+
+            elif "Passed:" in line or line.strip().startswith("Passed:"):
                 try:
-                    self.test_stats["passed"] = int(line.split(":")[-1].strip())
+                    value = line.split(":")[-1].strip()
+                    self.test_stats["passed"] = int(value)
                 except (ValueError, IndexError):
                     pass
-            elif "Failed:" in line:
+
+            elif "Failed:" in line or line.strip().startswith("Failed:"):
                 try:
-                    self.test_stats["failed"] = int(line.split(":")[-1].strip())
+                    value = line.split(":")[-1].strip()
+                    self.test_stats["failed"] = int(value)
                 except (ValueError, IndexError):
                     pass
-            elif "Success rate:" in line:
+
+            elif "Success rate:" in line or "Success Rate:" in line:
                 try:
                     self.test_stats["success_rate"] = line.split(":")[-1].strip()
                 except (ValueError, IndexError):
                     pass
-            elif "ERROR" in line and not self.error_message:
-                self.error_message = line.strip()
+
+            # Count individual test results (✓ PASS, ✗ FAIL, TEST PASSED, TEST FAILED)
+            elif "✓ TEST PASSED" in line or "TEST PASSED:" in line:
+                test_pass_count += 1
+            elif "✗ TEST FAILED" in line or "TEST FAILED:" in line:
+                test_fail_count += 1
+                if not self.error_message:
+                    self.error_message = line.strip()
+
+            # Capture first error message
+            elif ("ERROR" in line or "Error:" in line or "FAILED" in line) and not self.error_message:
+                # Avoid capturing log level indicators
+                if not line.strip().startswith("ERROR") or ":" in line[6:]:
+                    self.error_message = line.strip()
+
+        # If we counted individual test results but don't have summary stats, use the counts
+        if test_pass_count > 0 or test_fail_count > 0:
+            if "total" not in self.test_stats:
+                self.test_stats["total"] = test_pass_count + test_fail_count
+            if "passed" not in self.test_stats:
+                self.test_stats["passed"] = test_pass_count
+            if "failed" not in self.test_stats:
+                self.test_stats["failed"] = test_fail_count
+
+        # Calculate success rate if we have the data but it wasn't in output
+        if "success_rate" not in self.test_stats and "total" in self.test_stats and self.test_stats["total"] > 0:
+            passed = self.test_stats.get("passed", 0)
+            total = self.test_stats["total"]
+            self.test_stats["success_rate"] = f"{(passed / total * 100):.1f}%"
 
     def to_dict(self):
         """Convert to dictionary for JSON serialization."""
@@ -114,7 +153,8 @@ class TestSuiteRunner:
         self.results = []
         self.start_time = None
         self.end_time = None
-        self.script_dir = Path(__file__).parent
+        self.script_dir = Path(__file__).parent/"tests"
+        log.info(self.script_dir)
 
     def discover_tests(self):
         """Discover all test_rgw_*.py and rgw operation scripts."""
@@ -125,6 +165,7 @@ class TestSuiteRunner:
         additional_scripts = [
             "rgw_account_operations.py",
             "rgw_versioned_operations.py",
+            "rgw_operations.py"
         ]
 
         for script_name in additional_scripts:
@@ -154,17 +195,28 @@ class TestSuiteRunner:
         cmd = [sys.executable, str(script_path)]
         script_name = script_path.name
 
+        # Check if use_ocp mode is enabled (runs ALL tests on OCP)
+        use_ocp = self.config.get("use_ocp", False)
+
         # Check if this is an OCP-focused script
         is_ocp_script = script_name in [
             "rgw_account_operations.py",
-            "rgw_versioned_operations.py"
+            "rgw_versioned_operations.py",
+            "rgw_operations.py",
+            "test_rgw_bucket_policy.py",
+            "test_rgw_account_iam_policies.py",
+            "test_rgw_object_lock.py"
         ]
 
         # Handle OCP-specific scripts differently
         if is_ocp_script:
             return self._build_ocp_test_command(script_path)
 
-        # Standard test_rgw_*.py scripts
+        # If use_ocp is enabled, run standard tests on OCP
+        if use_ocp:
+            return self._build_ocp_standard_test_command(script_path)
+
+        # Standard test_rgw_*.py scripts (non-OCP mode)
         # Add common arguments
         if self.config.get("endpoint_url"):
             cmd.extend(["--endpoint-url", self.config["endpoint_url"]])
@@ -196,6 +248,8 @@ class TestSuiteRunner:
             bucket_prefix = self.config.get("bucket_prefix", "test")
             test_name = script_path.stem.replace("test_rgw_", "").replace("rgw_", "")
             cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
+
+        log.info(cmd)
 
         return cmd
 
@@ -264,6 +318,99 @@ class TestSuiteRunner:
             if self.config.get("version_count"):
                 cmd.extend(["--version-count", str(self.config["version_count"])])
 
+        elif script_name == "rgw_operations.py":
+            # This script can work in OCP mode or with credentials
+            if ocp_mode or not has_credentials:
+                cmd.append("--ocp-mode")
+
+        elif script_name == "test_rgw_bucket_policy.py":
+            # This script can work in OCP mode or with credentials
+            if ocp_mode or not has_credentials:
+                cmd.append("--ocp-mode")
+                cmd.append("--create-user")
+
+        elif script_name == "test_rgw_account_iam_policies.py":
+            # This script can work in OCP mode or with credentials
+            if ocp_mode or not has_credentials:
+                cmd.append("--ocp-mode")
+
+        elif script_name == "test_rgw_object_lock.py":
+            # This script can work in OCP mode or with credentials
+            if ocp_mode or not has_credentials:
+                cmd.append("--ocp-mode")
+
+        return cmd
+
+    def _build_ocp_standard_test_command(self, script_path):
+        """
+        Build command for standard test_rgw_*.py scripts to run on OCP.
+
+        This method is used when use_ocp=True is set, which runs ALL tests
+        on OCP by auto-discovering RGW endpoint and creating users via radosgw-admin.
+        """
+        cmd = [sys.executable, str(script_path)]
+        script_name = script_path.name
+
+        log.info(f"Building OCP command for standard test: {script_name}")
+
+        # For OCP mode, we need to discover endpoint and create users
+        # Most test scripts expect --endpoint-url, --access-key, --secret-key
+        # In OCP mode, we'll use a wrapper approach or pass OCP-specific flags if supported
+
+        # Check if script supports --ocp-mode or similar
+        script_args = self._get_script_args(script_path)
+
+        # Strategy 1: If script has OCP support built-in
+        if "--ocp-mode" in script_args or "--namespace" in script_args:
+            # Script natively supports OCP mode
+            cmd.append("--ocp-mode")
+
+            if self.config.get("namespace"):
+                cmd.extend(["--namespace", self.config["namespace"]])
+
+            if self.config.get("create_user"):
+                cmd.append("--create-user")
+
+        # Strategy 2: Use discovered endpoint and auto-created credentials
+        # This requires pre-setup of RGW endpoint and user credentials
+        else:
+            # Use OCP-discovered endpoint if available, otherwise fall back to config
+            endpoint_url = self.config.get("ocp_rgw_endpoint") or self.config.get("endpoint_url")
+            access_key = self.config.get("ocp_access_key") or self.config.get("access_key")
+            secret_key = self.config.get("ocp_secret_key") or self.config.get("secret_key")
+
+            if endpoint_url:
+                cmd.extend(["--endpoint-url", endpoint_url])
+
+            if access_key:
+                cmd.extend(["--access-key", access_key])
+
+            if secret_key:
+                cmd.extend(["--secret-key", secret_key])
+
+        # Add common parameters
+        if self.config.get("region"):
+            cmd.extend(["--region", self.config.get("region")])
+
+        if self.config.get("no_verify_ssl"):
+            cmd.append("--no-verify-ssl")
+
+        if self.config.get("log_level"):
+            cmd.extend(["--log-level", self.config["log_level"]])
+
+        # Add cleanup flag
+        if self.config.get("no_cleanup"):
+            cmd.append("--no-cleanup")
+        elif self.config.get("cleanup", True):
+            if "--cleanup" in script_args:
+                cmd.append("--cleanup")
+
+        # Add bucket name prefix for isolation
+        if "--bucket-name" in script_args:
+            bucket_prefix = self.config.get("bucket_prefix", "test-ocp")
+            test_name = script_path.stem.replace("test_rgw_", "")
+            cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
+
         return cmd
 
     def _get_script_args(self, script_path):
@@ -278,6 +425,103 @@ class TestSuiteRunner:
             return result.stdout
         except Exception:
             return ""
+
+    def discover_ocp_rgw(self):
+        """
+        Auto-discover RGW endpoint and create test user on OCP.
+
+        This is called when use_ocp=True to setup credentials for all tests.
+        """
+        log.info("Auto-discovering RGW on OCP...")
+
+        namespace = self.config.get("namespace", "openshift-storage")
+
+        try:
+            # Try to get RGW route
+            result = subprocess.run(
+                ["oc", "get", "route", "-n", namespace, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0:
+                import json
+                routes = json.loads(result.stdout)
+
+                # Find RGW route
+                for item in routes.get("items", []):
+                    route_name = item.get("metadata", {}).get("name", "")
+                    if "rgw" in route_name.lower():
+                        host = item.get("spec", {}).get("host", "")
+                        if host:
+                            endpoint_url = f"https://{host}"
+                            log.info(f"Discovered RGW endpoint: {endpoint_url}")
+                            self.config["ocp_rgw_endpoint"] = endpoint_url
+                            self.config["endpoint_url"] = endpoint_url
+                            break
+
+            # Create test user via radosgw-admin
+            log.info("Creating test user via radosgw-admin...")
+            user_id = f"test-user-{int(time.time())}"
+
+            # Find ceph-tools pod
+            result = subprocess.run(
+                ["oc", "get", "pods", "-n", namespace, "-l", "app=rook-ceph-tools",
+                 "-o", "jsonpath={.items[0].metadata.name}"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0 and result.stdout.strip():
+                toolbox_pod = result.stdout.strip()
+                log.info(f"Found toolbox pod: {toolbox_pod}")
+
+                # Create RGW user
+                create_user_cmd = [
+                    "oc", "exec", "-n", namespace, toolbox_pod, "--",
+                    "radosgw-admin", "user", "create",
+                    "--uid", user_id,
+                    "--display-name", "Test Suite User",
+                    "--access-key", f"test-{user_id}",
+                    "--secret-key", f"secret-{user_id}"
+                ]
+
+                result = subprocess.run(
+                    create_user_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=60
+                )
+
+                if result.returncode == 0:
+                    # Parse user info from output
+                    import json
+                    user_info = json.loads(result.stdout)
+
+                    # Get keys
+                    if user_info.get("keys"):
+                        access_key = user_info["keys"][0]["access_key"]
+                        secret_key = user_info["keys"][0]["secret_key"]
+
+                        log.info(f"Created test user: {user_id}")
+                        log.info(f"  Access Key: {access_key}")
+
+                        self.config["ocp_access_key"] = access_key
+                        self.config["ocp_secret_key"] = secret_key
+                        self.config["access_key"] = access_key
+                        self.config["secret_key"] = secret_key
+
+                        return True
+                else:
+                    log.warning(f"Failed to create user: {result.stderr}")
+
+        except Exception as e:
+            log.error(f"OCP discovery failed: {e}")
+
+        log.warning("OCP auto-discovery incomplete, falling back to config values")
+        return False
 
     def run_test(self, script_path):
         """Run a single test script."""
@@ -347,6 +591,13 @@ class TestSuiteRunner:
         """Run the test suite."""
         self.start_time = time.time()
 
+        # If use_ocp is enabled, auto-discover RGW and create test user
+        if self.config.get("use_ocp"):
+            log.info("=" * 60)
+            log.info("OCP MODE ENABLED - Auto-discovering RGW and creating test user")
+            log.info("=" * 60)
+            self.discover_ocp_rgw()
+
         # Discover tests
         test_scripts = self.discover_tests()
         if not test_scripts:
@@ -406,34 +657,78 @@ class TestSuiteRunner:
         print("=" * 80)
         print(f"Start Time:      {summary['start_time']}")
         print(f"End Time:        {summary['end_time']}")
-        print(f"Total Duration:  {summary['total_duration_seconds']:.2f}s")
+        print(f"Total Duration:  {summary['total_duration_seconds']:.2f}s ({summary['total_duration_seconds']/60:.1f} minutes)")
         print()
         print("TEST SCRIPTS:")
         print(f"  Total:         {summary['test_scripts']['total']}")
-        print(f"  Passed:        {summary['test_scripts']['passed']}")
-        print(f"  Failed:        {summary['test_scripts']['failed']}")
+        print(f"  Passed:        {summary['test_scripts']['passed']} ({'✓' if summary['test_scripts']['passed'] == summary['test_scripts']['total'] else '⚠'})")
+        print(f"  Failed:        {summary['test_scripts']['failed']} ({'✓' if summary['test_scripts']['failed'] == 0 else '✗'})")
         print(f"  Success Rate:  {summary['test_scripts']['success_rate']}")
         print()
         print("TEST CASES:")
         print(f"  Total:         {summary['test_cases']['total']}")
-        print(f"  Passed:        {summary['test_cases']['passed']}")
-        print(f"  Failed:        {summary['test_cases']['failed']}")
+        print(f"  Passed:        {summary['test_cases']['passed']} ({'✓' if summary['test_cases']['passed'] == summary['test_cases']['total'] else '⚠'})")
+        print(f"  Failed:        {summary['test_cases']['failed']} ({'✓' if summary['test_cases']['failed'] == 0 else '✗'})")
         print(f"  Success Rate:  {summary['test_cases']['success_rate']}")
+
+        # Show breakdown of test cases with/without stats
+        scripts_with_stats = sum(1 for r in self.results if r.test_stats.get('total', 0) > 0)
+        scripts_without_stats = len(self.results) - scripts_with_stats
+        if scripts_without_stats > 0:
+            print(f"  Note:          {scripts_without_stats} script(s) did not report detailed test case statistics")
+
         print()
         print("DETAILED RESULTS:")
+        print("-" * 80)
+        print(f"{'Status':<8} {'Test Name':<45} {'Duration':<10} {'Test Cases':<15} {'Rate'}")
         print("-" * 80)
 
         for result in self.results:
             status = "✓ PASS" if result.passed else "✗ FAIL"
-            print(f"{status:8} {result.test_name:40} {result.duration:6.1f}s")
-            if result.test_stats:
+            test_name = result.test_name[:44]  # Truncate long names
+            duration_str = f"{result.duration:.1f}s"
+
+            # Format test cases info
+            if result.test_stats and "total" in result.test_stats:
                 stats = result.test_stats
-                if "total" in stats:
-                    print(f"         └─ Cases: {stats.get('passed', 0)}/{stats.get('total', 0)} passed")
-            if not result.passed and result.error_message:
-                print(f"         └─ Error: {result.error_message[:60]}")
+                total = stats.get('total', 0)
+                passed = stats.get('passed', 0)
+                failed = stats.get('failed', 0)
+                cases_str = f"{passed}/{total}"
+                rate_str = stats.get('success_rate', f"{(passed/total*100):.1f}%" if total > 0 else "N/A")
+            else:
+                cases_str = "N/A"
+                rate_str = "N/A"
+
+            print(f"{status:<8} {test_name:<45} {duration_str:<10} {cases_str:<15} {rate_str}")
+
+            # Show additional details for failed tests
+            if not result.passed:
+                if result.test_stats and "total" in result.test_stats:
+                    stats = result.test_stats
+                    failed = stats.get('failed', 0)
+                    if failed > 0:
+                        print(f"         └─ {failed} test case(s) failed")
+                if result.error_message:
+                    # Truncate long error messages
+                    error_msg = result.error_message[:70] + "..." if len(result.error_message) > 70 else result.error_message
+                    print(f"         └─ Error: {error_msg}")
 
         print("=" * 80)
+
+        # Print additional summary for failed tests
+        if summary['test_scripts']['failed'] > 0:
+            print("\nFAILED TESTS SUMMARY:")
+            print("-" * 80)
+            for result in self.results:
+                if not result.passed:
+                    print(f"  • {result.test_name}")
+                    if result.test_stats and "total" in result.test_stats:
+                        stats = result.test_stats
+                        print(f"    - Cases: {stats.get('passed', 0)}/{stats.get('total', 0)} passed, {stats.get('failed', 0)} failed")
+                    if result.error_message:
+                        print(f"    - Error: {result.error_message[:80]}")
+            print("=" * 80)
 
     def save_json_report(self, output_path):
         """Save test report as JSON."""
@@ -579,23 +874,38 @@ class TestSuiteRunner:
                 <h3>Test Scripts</h3>
                 <div class="value">{summary['test_scripts']['passed']}/{summary['test_scripts']['total']}</div>
                 <div class="subvalue">Success Rate: {summary['test_scripts']['success_rate']}</div>
+                <div class="subvalue">Failed: {summary['test_scripts']['failed']}</div>
             </div>
             <div class="summary-card">
                 <h3>Test Cases</h3>
                 <div class="value">{summary['test_cases']['passed']}/{summary['test_cases']['total']}</div>
                 <div class="subvalue">Success Rate: {summary['test_cases']['success_rate']}</div>
+                <div class="subvalue">Failed: {summary['test_cases']['failed']}</div>
             </div>
             <div class="summary-card">
-                <h3>Failed Scripts</h3>
-                <div class="value" style="color: {'#dc3545' if summary['test_scripts']['failed'] > 0 else '#28a745'}">
-                    {summary['test_scripts']['failed']}
+                <h3>Duration</h3>
+                <div class="value">{summary['total_duration_seconds']/60:.1f}m</div>
+                <div class="subvalue">{summary['total_duration_seconds']:.1f} seconds</div>
+                <div class="subvalue">Avg: {summary['total_duration_seconds']/summary['test_scripts']['total']:.1f}s per script</div>
+            </div>
+            <div class="summary-card">
+                <h3>Overall Status</h3>
+                <div class="value" style="color: {'#28a745' if summary['test_scripts']['failed'] == 0 else '#dc3545'}">
+                    {'✓ ALL PASSED' if summary['test_scripts']['failed'] == 0 else f"✗ {summary['test_scripts']['failed']} FAILED"}
                 </div>
+                <div class="subvalue">{'Perfect run!' if summary['test_cases']['failed'] == 0 else f"{summary['test_cases']['failed']} test case(s) failed"}</div>
             </div>
         </div>
 
         <div class="progress-bar">
             <div class="progress-fill" style="width: {summary['test_scripts']['success_rate'].rstrip('%')}%">
-                {summary['test_scripts']['success_rate']}
+                Scripts: {summary['test_scripts']['success_rate']}
+            </div>
+        </div>
+
+        <div class="progress-bar">
+            <div class="progress-fill" style="width: {summary['test_cases']['success_rate'].rstrip('%') if summary['test_cases']['total'] > 0 else '0'}%">
+                Test Cases: {summary['test_cases']['success_rate'] if summary['test_cases']['total'] > 0 else 'N/A'}
             </div>
         </div>
 
@@ -607,6 +917,8 @@ class TestSuiteRunner:
                     <th>Test Name</th>
                     <th>Duration (s)</th>
                     <th>Test Cases</th>
+                    <th>Passed</th>
+                    <th>Failed</th>
                     <th>Success Rate</th>
                 </tr>
             </thead>
@@ -617,11 +929,18 @@ class TestSuiteRunner:
             status_class = "status-pass" if test['passed'] else "status-fail"
             status_text = "✓ PASS" if test['passed'] else "✗ FAIL"
 
-            test_cases_text = "-"
-            if test['test_stats'].get('total'):
-                test_cases_text = f"{test['test_stats'].get('passed', 0)}/{test['test_stats'].get('total', 0)}"
+            # Extract test case statistics
+            total = test['test_stats'].get('total', 0)
+            passed = test['test_stats'].get('passed', 0)
+            failed = test['test_stats'].get('failed', 0)
 
+            test_cases_text = f"{total}" if total > 0 else "-"
+            passed_text = f"{passed}" if total > 0 else "-"
+            failed_text = f"{failed}" if total > 0 else "-"
             success_rate_text = test['test_stats'].get('success_rate', '-')
+
+            # Color code failed count
+            failed_color = '#dc3545' if failed > 0 else '#28a745'
 
             html += f"""
                 <tr>
@@ -629,6 +948,8 @@ class TestSuiteRunner:
                     <td>{test['test_name']}</td>
                     <td>{test['duration_seconds']:.1f}</td>
                     <td>{test_cases_text}</td>
+                    <td>{passed_text}</td>
+                    <td style="color: {failed_color}; font-weight: {'bold' if failed > 0 else 'normal'};">{failed_text}</td>
                     <td>{success_rate_text}</td>
                 </tr>
 """
@@ -644,12 +965,21 @@ class TestSuiteRunner:
             status_class = "status-pass" if test['passed'] else "status-fail"
             status_text = "✓ PASS" if test['passed'] else "✗ FAIL"
 
+            # Build statistics summary
+            stats_summary = ""
+            if test['test_stats'].get('total', 0) > 0:
+                stats = test['test_stats']
+                stats_summary = f"""
+Test Cases: {stats.get('total', 0)} total, {stats.get('passed', 0)} passed, {stats.get('failed', 0)} failed
+Success Rate: {stats.get('success_rate', 'N/A')}
+"""
+
             html += f"""
         <h3 class="{status_class}">{status_text} - {test['test_name']}</h3>
         <div class="details">
 Exit Code: {test['exit_code']}
 Duration: {test['duration_seconds']:.2f}s
-"""
+{stats_summary}"""
             if test['error_message']:
                 html += f"Error: {test['error_message']}\n"
 
@@ -772,13 +1102,18 @@ Examples:
 
     # OCP/OpenShift options
     parser.add_argument(
+        "--use-ocp",
+        action="store_true",
+        help="Run ALL tests on OCP with auto-discovery (discovers RGW endpoint and creates test user)"
+    )
+    parser.add_argument(
         "--ocp-mode",
         action="store_true",
-        help="Enable OCP/OpenShift mode for compatible tests"
+        help="Enable OCP/OpenShift mode for compatible tests (deprecated, use --use-ocp)"
     )
     parser.add_argument(
         "--namespace", "-n",
-        help="OCP namespace (e.g., openshift-storage)"
+        help="OCP namespace (default: openshift-storage for use-ocp mode)"
     )
     parser.add_argument(
         "--pod-name",
@@ -860,6 +1195,11 @@ Examples:
         config["log_level"] = args.log_level
 
     # OCP/OpenShift options
+    if args.use_ocp:
+        config["use_ocp"] = True
+        # Set default namespace if not specified
+        if not config.get("namespace"):
+            config["namespace"] = "openshift-storage"
     if args.ocp_mode:
         config["ocp_mode"] = True
     if args.namespace:
@@ -877,27 +1217,33 @@ Examples:
 
     # Validate required configuration
     # Note: endpoint_url, access_key, secret_key are optional for OCP mode tests
+    use_ocp = config.get("use_ocp", False)
     ocp_mode = config.get("ocp_mode", False)
     has_ocp_tests = config.get("tests") and any(
         test in ["rgw_account_operations", "rgw_versioned_operations"]
         for test in config.get("tests", [])
     )
 
-    # Require credentials unless running only OCP mode tests
-    if not ocp_mode and not has_ocp_tests:
+    # Require credentials unless running in use_ocp mode or only OCP-specific tests
+    if not use_ocp and not ocp_mode and not has_ocp_tests:
         if not config.get("endpoint_url"):
-            log.error("Error: --endpoint-url is required (or specify in config file, or use --ocp-mode)")
+            log.error("Error: --endpoint-url is required (or specify in config file, or use --use-ocp)")
             sys.exit(1)
         if not config.get("access_key"):
-            log.error("Error: --access-key is required (or specify in config file, or use --ocp-mode)")
+            log.error("Error: --access-key is required (or specify in config file, or use --use-ocp)")
             sys.exit(1)
         if not config.get("secret_key"):
-            log.error("Error: --secret-key is required (or specify in config file, or use --ocp-mode)")
+            log.error("Error: --secret-key is required (or specify in config file, or use --use-ocp)")
             sys.exit(1)
 
     # Run test suite
     log.info("Starting RGW Test Suite Runner")
-    log.info(f"Endpoint: {config.get('endpoint_url', 'OCP auto-discovery')}")
+    if config.get("use_ocp"):
+        log.info(f"Mode: OCP (Auto-Discovery)")
+        log.info(f"Namespace: {config.get('namespace', 'openshift-storage')}")
+    else:
+        log.info(f"Mode: Standard")
+        log.info(f"Endpoint: {config.get('endpoint_url', 'Not specified')}")
     log.info(f"Region: {config.get('region', 'us-east-1')}")
     log.info(f"Parallel: {config.get('parallel', False)}")
     log.info(f"Cleanup: {config.get('cleanup', True)}")

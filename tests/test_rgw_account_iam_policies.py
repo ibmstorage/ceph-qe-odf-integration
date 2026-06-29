@@ -272,12 +272,79 @@ class OCPRGWAccountManager:
         for account_id in list(self.created_accounts):
             self.delete_account(account_id, purge_data=True)
 
+    def get_rgw_endpoint(self):
+        """
+        Auto-discover RGW endpoint from OCP routes
+
+        Returns:
+            str: RGW endpoint URL or None if not found
+        """
+        try:
+            log.info(f"Auto-discovering RGW endpoint in namespace: {self.namespace}")
+
+            # Try to get routes
+            result = subprocess.run(
+                ["oc", "get", "route", "-n", self.namespace, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0:
+                routes = json.loads(result.stdout)
+
+                # Find RGW route
+                for item in routes.get("items", []):
+                    route_name = item.get("metadata", {}).get("name", "")
+                    if "rgw" in route_name.lower():
+                        host = item.get("spec", {}).get("host", "")
+                        if host:
+                            # Determine if it's HTTP or HTTPS
+                            tls = item.get("spec", {}).get("tls")
+                            protocol = "https" if tls else "http"
+                            endpoint_url = f"{protocol}://{host}"
+                            log.info(f"Discovered RGW endpoint: {endpoint_url}")
+                            return endpoint_url
+
+            # If no route found, try to get service
+            log.info("No RGW route found, trying to find RGW service...")
+            result = subprocess.run(
+                ["oc", "get", "service", "-n", self.namespace, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            if result.returncode == 0:
+                services = json.loads(result.stdout)
+
+                # Find RGW service
+                for item in services.get("items", []):
+                    service_name = item.get("metadata", {}).get("name", "")
+                    if "rgw" in service_name.lower():
+                        # Get service cluster IP and port
+                        cluster_ip = item.get("spec", {}).get("clusterIP", "")
+                        ports = item.get("spec", {}).get("ports", [])
+
+                        if cluster_ip and ports:
+                            port = ports[0].get("port", 80)
+                            endpoint_url = f"http://{cluster_ip}:{port}"
+                            log.info(f"Discovered RGW service endpoint: {endpoint_url}")
+                            return endpoint_url
+
+            log.warning("Could not auto-discover RGW endpoint")
+            return None
+
+        except Exception as e:
+            log.error(f"Error discovering RGW endpoint: {e}")
+            return None
+
 
 class RGWAccountIAMTest:
     """Test RGW account with IAM users and policies"""
 
     def __init__(self, endpoint_url, root_access_key, root_secret_key,
-                 region="us-east-1", account_manager=None):
+                 region="us-east-1", account_manager=None, verify_ssl=False):
         """
         Initialize RGW account IAM test
 
@@ -287,8 +354,10 @@ class RGWAccountIAMTest:
             root_secret_key: Account root user secret key
             region: AWS region (default: us-east-1)
             account_manager: OCPRGWAccountManager instance (optional)
+            verify_ssl: Verify SSL certificates (default: False)
         """
         self.endpoint_url = endpoint_url
+        self.verify_ssl = verify_ssl
         self.root_access_key = root_access_key
         self.root_secret_key = root_secret_key
         self.region = region
@@ -314,7 +383,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=credentials['access_key'],
                 aws_secret_access_key=credentials['secret_key'],
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
         else:
             return boto3.client(
@@ -323,7 +392,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=self.root_access_key,
                 aws_secret_access_key=self.root_secret_key,
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
 
     def _get_s3_client(self, credentials=None):
@@ -335,7 +404,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=credentials['access_key'],
                 aws_secret_access_key=credentials['secret_key'],
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
         else:
             return boto3.client(
@@ -344,7 +413,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=self.root_access_key,
                 aws_secret_access_key=self.root_secret_key,
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
 
     def _get_sns_client(self, credentials=None):
@@ -356,7 +425,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=credentials['access_key'],
                 aws_secret_access_key=credentials['secret_key'],
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
         else:
             return boto3.client(
@@ -365,7 +434,7 @@ class RGWAccountIAMTest:
                 aws_access_key_id=self.root_access_key,
                 aws_secret_access_key=self.root_secret_key,
                 region_name=self.region,
-                verify=False
+                verify=self.verify_ssl
             )
 
     def create_iam_user(self, user_name):
@@ -736,12 +805,28 @@ def configure_logging(log_level):
 def main():
     """Main function"""
     parser = argparse.ArgumentParser(
-        description='Test RGW Account with IAM users and policy attachments'
+        description='Test RGW Account with IAM users and policy attachments',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Standard mode (requires endpoint URL)
+  %(prog)s --endpoint-url https://rgw.example.com
+
+  # OCP mode (auto-discovers endpoint)
+  %(prog)s --ocp-mode --ocp-namespace openshift-storage
+
+  # OCP mode with custom namespace
+  %(prog)s --ocp-mode --ocp-namespace rook-ceph
+        """
+    )
+    parser.add_argument(
+        '--ocp-mode',
+        action='store_true',
+        help='Enable OCP mode (auto-discovers RGW endpoint from routes/services)'
     )
     parser.add_argument(
         '--endpoint-url',
-        required=True,
-        help='RGW endpoint URL (e.g., https://rgw.example.com)'
+        help='RGW endpoint URL (required unless --ocp-mode is used)'
     )
     parser.add_argument(
         '--ocp-namespace',
@@ -769,6 +854,11 @@ def main():
         help='Skip cleanup of created resources'
     )
     parser.add_argument(
+        '--no-verify-ssl',
+        action='store_true',
+        help='Disable SSL certificate verification'
+    )
+    parser.add_argument(
         '--iam-user-count',
         type=int,
         default=2,
@@ -777,13 +867,22 @@ def main():
 
     args = parser.parse_args()
 
+    # Validate arguments
+    if not args.ocp_mode and not args.endpoint_url:
+        parser.error("--endpoint-url is required unless --ocp-mode is specified")
+
     # Configure logging
     configure_logging(args.log_level)
 
     log.info("=" * 80)
     log.info("RGW Account IAM Policy Test Script")
     log.info("=" * 80)
-    log.info(f"Endpoint URL: {args.endpoint_url}")
+
+    if args.ocp_mode:
+        log.info("Mode: OCP (Auto-Discovery)")
+    else:
+        log.info("Mode: Standard")
+
     log.info(f"OCP Namespace: {args.ocp_namespace}")
     log.info(f"Region: {args.region}")
     log.info(f"IAM Users to Create: {args.iam_user_count}")
@@ -795,6 +894,7 @@ def main():
 
     account_mgr = None
     test = None
+    endpoint_url = args.endpoint_url
 
     try:
         # Initialize OCP account manager
@@ -807,6 +907,30 @@ def main():
         # Find toolbox pod
         if not account_mgr.find_toolbox_pod():
             raise RGWAccountTestException("Ceph toolbox pod not found.")
+
+        # Auto-discover RGW endpoint if in OCP mode
+        if args.ocp_mode:
+            log.info("\n" + "=" * 80)
+            log.info("Auto-discovering RGW Endpoint")
+            log.info("=" * 80)
+
+            discovered_endpoint = account_mgr.get_rgw_endpoint()
+            if discovered_endpoint:
+                endpoint_url = discovered_endpoint
+                log.info(f"Using discovered endpoint: {endpoint_url}")
+            else:
+                if not args.endpoint_url:
+                    raise RGWAccountTestException(
+                        "Could not auto-discover RGW endpoint. Please specify --endpoint-url manually."
+                    )
+                else:
+                    log.warning("Auto-discovery failed, using provided --endpoint-url")
+                    endpoint_url = args.endpoint_url
+
+        if not endpoint_url:
+            raise RGWAccountTestException("No RGW endpoint URL available")
+
+        log.info(f"RGW Endpoint: {endpoint_url}")
 
         # Create account
         log.info("\n" + "=" * 80)
@@ -840,12 +964,14 @@ def main():
         log.info(f"Root Access Key: {root_user['access_key'][:10]}...")
 
         # Initialize test with root user credentials
+        verify_ssl = not args.no_verify_ssl
         test = RGWAccountIAMTest(
-            endpoint_url=args.endpoint_url,
+            endpoint_url=endpoint_url,
             root_access_key=root_user['access_key'],
             root_secret_key=root_user['secret_key'],
             region=args.region,
-            account_manager=account_mgr
+            account_manager=account_mgr,
+            verify_ssl=verify_ssl
         )
 
         # Create IAM users

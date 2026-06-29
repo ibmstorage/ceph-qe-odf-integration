@@ -13,7 +13,7 @@
   "log_level": "INFO",
   "tests": [],
   "_comment_ocp": "OCP/OpenShift specific settings (optional)",
-  "ocp_mode": false,
+  "ocp_mode": true,
   "namespace": "openshift-storage",
   "pod_name": "",
   "account_name": "",
