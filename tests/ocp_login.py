@@ -16,6 +16,9 @@ import tempfile
 import tarfile
 import zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from oc_utils import oc_cmd
+
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
@@ -189,9 +192,9 @@ def find_ceph_tools_pod(namespace=None):
         log.info("Searching for ceph-tools pod...")
 
         if namespace:
-            cmd = ["oc", "get", "pods", "-n", namespace, "-o", "json"]
+            cmd = oc_cmd("get", "pods", "-n", namespace, "-o", "json")
         else:
-            cmd = ["oc", "get", "pods", "--all-namespaces", "-o", "json"]
+            cmd = oc_cmd("get", "pods", "--all-namespaces", "-o", "json")
 
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         pods_data = json.loads(result.stdout)
@@ -254,12 +257,9 @@ def create_rgw_user(pod_name, namespace, username, display_name=None, email=None
         rgw_cmd = " ".join(cmd_parts)
 
         # Execute command in the pod
-        oc_cmd = [
-            "oc", "rsh", "-n", namespace, pod_name,
-            "bash", "-c", rgw_cmd
-        ]
+        cmd = oc_cmd("rsh", "-n", namespace, pod_name, "bash", "-c", rgw_cmd)
 
-        result = subprocess.run(oc_cmd, capture_output=True, text=True, check=True, timeout=60)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60)
 
         # Parse the JSON output to extract access key and secret key
         try:
@@ -312,7 +312,7 @@ def get_rgw_endpoint(pod_name, namespace):
         log.info("Getting RGW endpoint...")
 
         # Try to get the RGW service
-        cmd = ["oc", "get", "svc", "-n", namespace, "-o", "json"]
+        cmd = oc_cmd("get", "svc", "-n", namespace, "-o", "json")
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         svc_data = json.loads(result.stdout)
 
@@ -321,7 +321,7 @@ def get_rgw_endpoint(pod_name, namespace):
 
             if "rgw" in svc_name.lower():
                 # Try to get the route first
-                route_cmd = ["oc", "get", "route", "-n", namespace, "-o", "json"]
+                route_cmd = oc_cmd("get", "route", "-n", namespace, "-o", "json")
                 route_result = subprocess.run(route_cmd, capture_output=True, text=True)
 
                 if route_result.returncode == 0:
@@ -437,7 +437,7 @@ def login_to_ocp(server_url, token, insecure=False):
         bool: True if login successful, False otherwise
     """
     try:
-        cmd = ["oc", "login", server_url, "--token", token]
+        cmd = oc_cmd("login", server_url, "--token", token)
 
         if insecure:
             cmd.append("--insecure-skip-tls-verify=true")
