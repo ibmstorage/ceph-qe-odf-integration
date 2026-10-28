@@ -14,6 +14,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -21,6 +22,9 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent / "tests"))
+from oc_utils import configure_kubeconfig, oc_cmd
 
 logging.basicConfig(
     level=logging.INFO,
@@ -249,9 +253,22 @@ class TestSuiteRunner:
             test_name = script_path.stem.replace("test_rgw_", "").replace("rgw_", "")
             cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
 
+        self._extend_rgw_admin_args(cmd, script_path)
         log.info(cmd)
 
         return cmd
+
+    def _extend_rgw_admin_args(self, cmd, script_path):
+        """Append RGW zone/realm flags when configured and supported by the script."""
+        help_text = self._get_script_args(script_path)
+        if self.config.get("rgw_zonegroup") and "--rgw-zonegroup" in help_text:
+            cmd.extend(["--rgw-zonegroup", self.config["rgw_zonegroup"]])
+        if self.config.get("rgw_zone") and "--rgw-zone" in help_text:
+            cmd.extend(["--rgw-zone", self.config["rgw_zone"]])
+        if self.config.get("rgw_realm") and "--rgw-realm" in help_text:
+            cmd.extend(["--rgw-realm", self.config["rgw_realm"]])
+        if self.config.get("kubeconfig") and "--kubeconfig" in help_text:
+            cmd.extend(["--kubeconfig", self.config["kubeconfig"]])
 
     def _build_ocp_test_command(self, script_path):
         """Build command for OCP-focused scripts (rgw_account_operations.py, rgw_versioned_operations.py)."""
@@ -339,6 +356,7 @@ class TestSuiteRunner:
             if ocp_mode or not has_credentials:
                 cmd.append("--ocp-mode")
 
+        self._extend_rgw_admin_args(cmd, script_path)
         return cmd
 
     def _build_ocp_standard_test_command(self, script_path):
@@ -353,57 +371,41 @@ class TestSuiteRunner:
 
         log.info(f"Building OCP command for standard test: {script_name}")
 
-        # For OCP mode, we need to discover endpoint and create users
-        # Most test scripts expect --endpoint-url, --access-key, --secret-key
-        # In OCP mode, we'll use a wrapper approach or pass OCP-specific flags if supported
-
-        # Check if script supports --ocp-mode or similar
-        script_args = self._get_script_args(script_path)
-
-        # Strategy 1: If script has OCP support built-in
-        if "--ocp-mode" in script_args or "--namespace" in script_args:
-            # Script natively supports OCP mode
+        # Match complete option names: --namespace must not match --ocp-namespace.
+        script_args = set(re.findall(r"--[a-zA-Z0-9][a-zA-Z0-9-]*", self._get_script_args(script_path)))
+        native_ocp = "--ocp-mode" in script_args
+        if native_ocp:
             cmd.append("--ocp-mode")
-
-            if self.config.get("namespace"):
-                cmd.extend(["--namespace", self.config["namespace"]])
-
-            if self.config.get("create_user"):
+            namespace_flag = next(
+                (flag for flag in ("--namespace", "--ocp-namespace") if flag in script_args), None
+            )
+            if namespace_flag and self.config.get("namespace"):
+                cmd.extend([namespace_flag, self.config["namespace"]])
+            # Native scripts need a user even when credentials were discovered centrally.
+            if "--create-user" in script_args:
                 cmd.append("--create-user")
 
-        # Strategy 2: Use discovered endpoint and auto-created credentials
-        # This requires pre-setup of RGW endpoint and user credentials
-        else:
-            # Use OCP-discovered endpoint if available, otherwise fall back to config
-            endpoint_url = self.config.get("ocp_rgw_endpoint") or self.config.get("endpoint_url")
-            access_key = self.config.get("ocp_access_key") or self.config.get("access_key")
-            secret_key = self.config.get("ocp_secret_key") or self.config.get("secret_key")
-
-            if endpoint_url:
-                cmd.extend(["--endpoint-url", endpoint_url])
-
-            if access_key:
-                cmd.extend(["--access-key", access_key])
-
-            if secret_key:
-                cmd.extend(["--secret-key", secret_key])
-
-        # Add common parameters
-        if self.config.get("region"):
-            cmd.extend(["--region", self.config.get("region")])
-
-        if self.config.get("no_verify_ssl"):
+        values = {
+            "--access-key": self.config.get("ocp_access_key") or self.config.get("access_key"),
+            "--secret-key": self.config.get("ocp_secret_key") or self.config.get("secret_key"),
+            "--region": self.config.get("region"),
+            "--log-level": self.config.get("log_level"),
+        }
+        endpoint = self.config.get("ocp_rgw_endpoint") or self.config.get("endpoint_url")
+        endpoint_flag = next(
+            (flag for flag in ("--endpoint-url", "--rgw-endpoint") if flag in script_args), None
+        )
+        if endpoint_flag and endpoint:
+            values[endpoint_flag] = endpoint
+        for flag, value in values.items():
+            if flag in script_args and value:
+                cmd.extend([flag, value])
+        if self.config.get("no_verify_ssl") and "--no-verify-ssl" in script_args:
             cmd.append("--no-verify-ssl")
-
-        if self.config.get("log_level"):
-            cmd.extend(["--log-level", self.config["log_level"]])
-
-        # Add cleanup flag
-        if self.config.get("no_cleanup"):
+        if self.config.get("no_cleanup") and "--no-cleanup" in script_args:
             cmd.append("--no-cleanup")
-        elif self.config.get("cleanup", True):
-            if "--cleanup" in script_args:
-                cmd.append("--cleanup")
+        elif self.config.get("cleanup", True) and "--cleanup" in script_args:
+            cmd.append("--cleanup")
 
         # Add bucket name prefix for isolation
         if "--bucket-name" in script_args:
@@ -411,6 +413,7 @@ class TestSuiteRunner:
             test_name = script_path.stem.replace("test_rgw_", "")
             cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
 
+        self._extend_rgw_admin_args(cmd, script_path)
         return cmd
 
     def _get_script_args(self, script_path):
@@ -426,6 +429,28 @@ class TestSuiteRunner:
         except Exception:
             return ""
 
+    def _discover_site_config(self, toolbox_pod, namespace):
+        """Resolve missing site options before creating any suite or child users."""
+        endpoint = self.config.get("endpoint_url", "")
+        for kind, key in (("realm", "realms"), ("zonegroup", "zonegroups"), ("zone", "zones")):
+            if self.config.get(f"rgw_{kind}"):
+                continue
+            result = subprocess.run(
+                oc_cmd("exec", "-n", namespace, toolbox_pod, "--",
+                       "radosgw-admin", kind, "list"),
+                capture_output=True, text=True, check=True, timeout=60,
+            )
+            names = json.loads(result.stdout).get(key) or []
+            # Prefer the site named by the selected endpoint. Do not guess between stores.
+            matches = [name for name in names if name in endpoint]
+            candidates = matches or [name for name in names if name not in {"default", "ocs-rgw"}] or names
+            if len(candidates) > 1:
+                raise ValueError(f"Ambiguous RGW {kind}: {candidates}; specify --rgw-{kind}")
+            if candidates:
+                self.config[f"rgw_{kind}"] = candidates[0]
+            elif kind != "realm":
+                raise ValueError(f"No RGW {kind} discovered; specify --rgw-{kind}")
+
     def discover_ocp_rgw(self):
         """
         Auto-discover RGW endpoint and create test user on OCP.
@@ -439,7 +464,7 @@ class TestSuiteRunner:
         try:
             # Try to get RGW route
             result = subprocess.run(
-                ["oc", "get", "route", "-n", namespace, "-o", "json"],
+                oc_cmd("get", "route", "-n", namespace, "-o", "json"),
                 capture_output=True,
                 text=True,
                 timeout=30
@@ -452,14 +477,19 @@ class TestSuiteRunner:
                 # Find RGW route
                 for item in routes.get("items", []):
                     route_name = item.get("metadata", {}).get("name", "")
-                    if "rgw" in route_name.lower():
+                    if any(word in (route_name + " " + item.get("spec", {}).get("to", {}).get("name", "")).lower()
+                           for word in ("rgw", "cephobjectstore", "objectstore")):
                         host = item.get("spec", {}).get("host", "")
                         if host:
-                            endpoint_url = f"https://{host}"
+                            scheme = "https" if item.get("spec", {}).get("tls") else "http"
+                            endpoint_url = self.config.get("endpoint_url") or f"{scheme}://{host}"
                             log.info(f"Discovered RGW endpoint: {endpoint_url}")
                             self.config["ocp_rgw_endpoint"] = endpoint_url
                             self.config["endpoint_url"] = endpoint_url
                             break
+
+            if not self.config.get("endpoint_url"):
+                raise ValueError("No RGW endpoint discovered; specify --endpoint-url")
 
             # Create test user via radosgw-admin
             log.info("Creating test user via radosgw-admin...")
@@ -467,8 +497,10 @@ class TestSuiteRunner:
 
             # Find ceph-tools pod
             result = subprocess.run(
-                ["oc", "get", "pods", "-n", namespace, "-l", "app=rook-ceph-tools",
-                 "-o", "jsonpath={.items[0].metadata.name}"],
+                oc_cmd(
+                    "get", "pods", "-n", namespace, "-l", "app=rook-ceph-tools",
+                    "-o", "jsonpath={.items[0].metadata.name}"
+                ),
                 capture_output=True,
                 text=True,
                 timeout=30
@@ -478,15 +510,22 @@ class TestSuiteRunner:
                 toolbox_pod = result.stdout.strip()
                 log.info(f"Found toolbox pod: {toolbox_pod}")
 
+                self._discover_site_config(toolbox_pod, namespace)
+
                 # Create RGW user
-                create_user_cmd = [
-                    "oc", "exec", "-n", namespace, toolbox_pod, "--",
+                create_user_cmd = oc_cmd(
+                    "exec", "-n", namespace, toolbox_pod, "--",
                     "radosgw-admin", "user", "create",
                     "--uid", user_id,
                     "--display-name", "Test Suite User",
                     "--access-key", f"test-{user_id}",
                     "--secret-key", f"secret-{user_id}"
-                ]
+                )
+
+                for option in ("realm", "zonegroup", "zone"):
+                    value = self.config.get(f"rgw_{option}")
+                    if value:
+                        create_user_cmd.extend([f"--rgw-{option}", value])
 
                 result = subprocess.run(
                     create_user_cmd,
@@ -520,7 +559,7 @@ class TestSuiteRunner:
         except Exception as e:
             log.error(f"OCP discovery failed: {e}")
 
-        log.warning("OCP auto-discovery incomplete, falling back to config values")
+        log.error("OCP auto-discovery incomplete")
         return False
 
     def run_test(self, script_path):
@@ -549,6 +588,8 @@ class TestSuiteRunner:
                 log.error(f"✗ Test FAILED: {test_name} (exit code: {result.exit_code})")
                 if result.error_message:
                     log.error(f"  Error: {result.error_message}")
+                if process.stderr:
+                    log.error("Child stderr for %s:\n%s", test_name, process.stderr)
 
         except subprocess.TimeoutExpired:
             result.mark_completed(-1, "", f"Test timed out after {self.config.get('test_timeout', 600)}s")
@@ -596,7 +637,8 @@ class TestSuiteRunner:
             log.info("=" * 60)
             log.info("OCP MODE ENABLED - Auto-discovering RGW and creating test user")
             log.info("=" * 60)
-            self.discover_ocp_rgw()
+            if not self.discover_ocp_rgw():
+                raise RuntimeError("RGW discovery failed; refusing to run with incomplete site or credentials")
 
         # Discover tests
         test_scripts = self.discover_tests()
@@ -1015,6 +1057,83 @@ def load_config_file(config_path):
         return json.load(f)
 
 
+PYTEST_MODULE_MAP = {
+    "test_rgw_bucket_policy": "test_bucket_policy",
+    "test_rgw_lifecycle": "test_lifecycle",
+    "test_rgw_cors": "test_cors",
+    "test_rgw_object_lock": "test_object_lock",
+    "test_rgw_sse_s3_vault": "test_sse_s3_vault",
+    "test_rgw_sts_assume_role": "test_sts_assume_role",
+    "test_rgw_account_iam_policies": "test_account_iam_policies",
+    "rgw_operations": "test_rgw_operations",
+    "rgw_account_operations": "test_rgw_account_operations",
+    "rgw_versioned_operations": "test_rgw_versioned_operations",
+}
+
+
+def build_pytest_command(config, json_report=None, html_report=None):
+    """Build pytest argv from suite configuration."""
+    repo_root = Path(__file__).parent
+    integration_dir = repo_root / "tests" / "integration" / "rgw"
+    cmd = [sys.executable, "-m", "pytest", str(integration_dir)]
+
+    if config.get("endpoint_url"):
+        cmd.extend(["--rgw-endpoint", config["endpoint_url"]])
+    if config.get("access_key"):
+        cmd.extend(["--access-key", config["access_key"]])
+    if config.get("secret_key"):
+        cmd.extend(["--secret-key", config["secret_key"]])
+    if config.get("region"):
+        cmd.extend(["--region", config["region"]])
+    if config.get("no_verify_ssl"):
+        cmd.append("--no-verify-ssl")
+    if config.get("kubeconfig"):
+        cmd.extend(["--kubeconfig", config["kubeconfig"]])
+    if config.get("rgw_zonegroup"):
+        cmd.extend(["--rgw-zonegroup", config["rgw_zonegroup"]])
+    if config.get("rgw_zone"):
+        cmd.extend(["--rgw-zone", config["rgw_zone"]])
+    if config.get("rgw_realm"):
+        cmd.extend(["--rgw-realm", config["rgw_realm"]])
+    if config.get("namespace"):
+        cmd.extend(["--namespace", config["namespace"]])
+    if config.get("bucket_prefix"):
+        cmd.extend(["--bucket-prefix", config["bucket_prefix"]])
+    if config.get("no_cleanup") or config.get("cleanup") is False:
+        cmd.append("--no-cleanup")
+    if config.get("use_ocp") or config.get("ocp_mode"):
+        cmd.append("--ocp-mode")
+        cmd.append("--create-user")
+
+    requested = config.get("tests") or []
+    if requested:
+        pytest_modules = []
+        for name in requested:
+            stem = Path(name).stem
+            mapped = PYTEST_MODULE_MAP.get(stem, stem.replace("test_rgw_", "test_"))
+            pytest_modules.append(integration_dir / f"{mapped}.py")
+        cmd = [sys.executable, "-m", "pytest"] + [str(p) for p in pytest_modules]
+
+    if config.get("parallel"):
+        workers = config.get("max_parallel", 4)
+        cmd.extend(["-n", str(workers)])
+
+    if html_report:
+        cmd.extend(["--html", html_report, "--self-contained-html"])
+    if json_report:
+        cmd.extend(["--json-report", f"--json-report-file={json_report}"])
+
+    return cmd
+
+
+def run_pytest_suite(config, json_report=None, html_report=None):
+    """Run pytest integration suite and return exit code."""
+    cmd = build_pytest_command(config, json_report=json_report, html_report=html_report)
+    log.info("Running pytest engine: %s", " ".join(cmd))
+    result = subprocess.run(cmd, cwd=Path(__file__).parent)
+    return result.returncode
+
+
 def main():
     """Main function."""
     parser = argparse.ArgumentParser(
@@ -1045,6 +1164,13 @@ Examples:
     parser.add_argument("--secret-key", "-k", help="Secret key")
     parser.add_argument("--region", "-r", default="us-east-1", help="AWS region (default: us-east-1)")
     parser.add_argument("--no-verify-ssl", action="store_true", help="Disable SSL verification")
+
+    parser.add_argument(
+        "--engine",
+        choices=["legacy", "pytest"],
+        default="legacy",
+        help="Test runner engine: legacy subprocess scripts or pytest (default: legacy)",
+    )
 
     # Test execution options
     parser.add_argument(
@@ -1114,6 +1240,22 @@ Examples:
     parser.add_argument(
         "--namespace", "-n",
         help="OCP namespace (default: openshift-storage for use-ocp mode)"
+    )
+    parser.add_argument(
+        "--rgw-zonegroup",
+        help="RGW zonegroup for radosgw-admin commands (passed to test scripts)"
+    )
+    parser.add_argument(
+        "--rgw-zone",
+        help="RGW zone for radosgw-admin commands (passed to test scripts)"
+    )
+    parser.add_argument(
+        "--rgw-realm",
+        help="RGW realm for radosgw-admin commands (passed to test scripts)"
+    )
+    parser.add_argument(
+        "--kubeconfig",
+        help="Path to kubeconfig file for oc commands (passed to test scripts)"
     )
     parser.add_argument(
         "--pod-name",
@@ -1204,6 +1346,14 @@ Examples:
         config["ocp_mode"] = True
     if args.namespace:
         config["namespace"] = args.namespace
+    if args.rgw_zonegroup:
+        config["rgw_zonegroup"] = args.rgw_zonegroup
+    if args.rgw_zone:
+        config["rgw_zone"] = args.rgw_zone
+    if args.rgw_realm:
+        config["rgw_realm"] = args.rgw_realm
+    if args.kubeconfig:
+        config["kubeconfig"] = args.kubeconfig
     if args.pod_name:
         config["pod_name"] = args.pod_name
     if args.account_name:
@@ -1214,6 +1364,9 @@ Examples:
         config["num_buckets"] = args.num_buckets
     if args.version_count:
         config["version_count"] = args.version_count
+
+    if args.engine:
+        config["engine"] = args.engine
 
     # Validate required configuration
     # Note: endpoint_url, access_key, secret_key are optional for OCP mode tests
@@ -1247,6 +1400,26 @@ Examples:
     log.info(f"Region: {config.get('region', 'us-east-1')}")
     log.info(f"Parallel: {config.get('parallel', False)}")
     log.info(f"Cleanup: {config.get('cleanup', True)}")
+
+    if config.get("kubeconfig"):
+        try:
+            configure_kubeconfig(config["kubeconfig"])
+        except FileNotFoundError as e:
+            log.error(e)
+            sys.exit(1)
+
+    if config.get("engine") == "pytest":
+        log.info("Engine: pytest (tests/integration/rgw)")
+        exit_code = run_pytest_suite(
+            config,
+            json_report=args.json_report,
+            html_report=args.html_report,
+        )
+        if exit_code != 0:
+            log.error("Pytest suite completed with failures")
+        else:
+            log.info("Pytest suite completed successfully")
+        sys.exit(exit_code)
 
     runner = TestSuiteRunner(config)
 
