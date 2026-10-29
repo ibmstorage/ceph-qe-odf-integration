@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -253,7 +254,7 @@ class TestSuiteRunner:
         if "--bucket-name" in self._get_script_args(script_path):
             bucket_prefix = self.config.get("bucket_prefix", "test")
             test_name = script_path.stem.replace("test_rgw_", "").replace("rgw_", "")
-            cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
+            cmd.extend(["--bucket-name", self._bucket_name(bucket_prefix, test_name)])
 
         self._extend_rgw_admin_args(cmd, script_path)
         log.info(cmd)
@@ -340,10 +341,30 @@ class TestSuiteRunner:
         if "--bucket-name" in script_args:
             bucket_prefix = self.config.get("bucket_prefix", "test-ocp")
             test_name = script_path.stem.replace("test_rgw_", "")
-            cmd.extend(["--bucket-name", f"{bucket_prefix}-{test_name}-bucket"])
+            cmd.extend(["--bucket-name", self._bucket_name(bucket_prefix, test_name)])
 
         self._extend_rgw_admin_args(cmd, script_path)
         return cmd
+
+    @staticmethod
+    def _bucket_name(prefix, test_name):
+        # Keep generated names DNS compatible, including user-supplied prefixes.
+        raw = f"{prefix}-{test_name}-bucket"
+        name = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+        if name.startswith(("xn--", "sthree-", "amzn-s3-demo-")):
+            name = "interop-" + name
+        if len(name) > 63:
+            digest = hashlib.sha256(raw.encode()).hexdigest()[:8]
+            name = name[:54].rstrip("-") + "-" + digest
+        return name
+
+    @staticmethod
+    def _child_env():
+        # Invoking a venv Python directly does not activate its console scripts.
+        env = os.environ.copy()
+        bin_dir = str(Path(sys.executable).absolute().parent)
+        env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
+        return env
 
     def _get_script_args(self, script_path):
         """Get supported arguments from a script by running it with --help."""
@@ -352,7 +373,8 @@ class TestSuiteRunner:
                 [sys.executable, str(script_path), "--help"],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
+                env=self._child_env(),
             )
             return result.stdout
         except Exception:
@@ -507,7 +529,8 @@ class TestSuiteRunner:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=self.config.get("test_timeout", 600)
+                timeout=self.config.get("test_timeout", 600),
+                env=self._child_env(),
             )
             result.mark_completed(process.returncode, process.stdout, process.stderr)
 

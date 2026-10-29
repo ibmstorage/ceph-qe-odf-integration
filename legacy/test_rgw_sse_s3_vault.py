@@ -12,6 +12,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -138,15 +139,34 @@ class OCPVaultManager:
         return result.returncode == 0
 
     def _wait_for_deployment(self, name, timeout=180):
-        self._run_oc(
-            [
-                "wait", "-n", self.namespace,
-                f"deployment/{name}",
-                "--for=condition=Available",
-                f"--timeout={timeout}s",
-            ],
-            timeout=timeout + 10,
-        )
+        try:
+            self._run_oc(
+                ["wait", "-n", self.namespace, f"deployment/{name}",
+                 "--for=condition=Available", f"--timeout={timeout}s"],
+                timeout=timeout + 10,
+            )
+        except (SSETestException, subprocess.TimeoutExpired):
+            self._deployment_diagnostics(name)
+            raise
+
+    def _deployment_diagnostics(self, name):
+        """Capture readiness evidence before teardown, preserving the original error."""
+        selector = f"app={name}"
+        commands = [
+            ["describe", f"deployment/{name}"],
+            ["get", "replicasets", "-l", selector, "-o", "wide"],
+            ["describe", "pods", "-l", selector],
+            ["get", "events", "--sort-by=.lastTimestamp"],
+            ["logs", "-l", selector, "--all-containers=true", "--tail=100", "--prefix=true"],
+        ]
+        for command in commands:
+            try:
+                result = self._run_oc(command + ["-n", self.namespace], check=False, timeout=20)
+                output = (result.stdout or "") + (result.stderr or "")
+                output = re.sub(r"(?im)((?:root token|unseal key)[^:]*:)\s*\S+", r"\1 [redacted]", output)
+                log.error("Vault diagnostic (%s):\n%s", " ".join(command), output[-12000:])
+            except Exception as exc:
+                log.warning("Could not collect Vault diagnostic (%s): %s", " ".join(command), exc)
 
     def _vault_server_ready(self):
         """Return True if the Vault deployment has at least one ready replica."""

@@ -26,6 +26,25 @@ from botocore.exceptions import ClientError
 log = logging.getLogger(__name__)
 
 
+def describe_client_error(error):
+    """Keep malformed RGW errors visible without masking them with KeyError."""
+    response = error.response or {}
+    detail = response.get("Error") or {}
+    metadata = response.get("ResponseMetadata") or {}
+    return (
+        f"{detail.get('Code', 'Unknown')}: {detail.get('Message', str(error))}; "
+        f"HTTP={metadata.get('HTTPStatusCode', 'unknown')} "
+        f"request_id={metadata.get('RequestId', 'unknown')}; "
+        f"response={json.dumps(response, default=str)[:4096]}"
+    )
+
+
+def results_exit_code(results):
+    checks = [value for result in results for key, value in result.items()
+              if key not in {"user", "service"}]
+    return 0 if checks and all(value is True for value in checks) else 1
+
+
 class RGWAccountTestException(Exception):
     """Custom exception for RGW account test failures"""
     pass
@@ -170,8 +189,8 @@ class OCPRGWAccountManager:
         try:
             output = self.exec_radosgw_admin(cmd_args)
             account_info = json.loads(output)
-            self.created_accounts.append(account_name)
             self.account_id = account_info["id"]
+            self.created_accounts.append(self.account_id)
             log.info(f"Account created successfully: {account_name}")
             return account_info
         except json.JSONDecodeError as e:
@@ -574,7 +593,7 @@ class RGWAccountIAMTest:
             results["create_bucket"] = True
             log.info(f"  ✓ CreateBucket successful")
         except ClientError as e:
-            log.warning(f"  ✗ CreateBucket failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ CreateBucket failed: {describe_client_error(e)}")
 
         # Test PutObject
         try:
@@ -587,7 +606,7 @@ class RGWAccountIAMTest:
             results["put_object"] = True
             log.info(f"  ✓ PutObject successful")
         except ClientError as e:
-            log.warning(f"  ✗ PutObject failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ PutObject failed: {describe_client_error(e)}")
 
         # Test GetObject
         try:
@@ -600,7 +619,7 @@ class RGWAccountIAMTest:
             else:
                 log.warning(f"  ✗ GetObject data mismatch")
         except ClientError as e:
-            log.warning(f"  ✗ GetObject failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ GetObject failed: {describe_client_error(e)}")
 
         # Test ListBuckets
         try:
@@ -610,7 +629,7 @@ class RGWAccountIAMTest:
                 results["list_buckets"] = True
                 log.info(f"  ✓ ListBuckets successful ({len(response['Buckets'])} buckets)")
         except ClientError as e:
-            log.warning(f"  ✗ ListBuckets failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ ListBuckets failed: {describe_client_error(e)}")
 
         # Test DeleteObject
         try:
@@ -619,7 +638,7 @@ class RGWAccountIAMTest:
             results["delete_object"] = True
             log.info(f"  ✓ DeleteObject successful")
         except ClientError as e:
-            log.warning(f"  ✗ DeleteObject failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ DeleteObject failed: {describe_client_error(e)}")
 
         # Test DeleteBucket
         try:
@@ -630,7 +649,7 @@ class RGWAccountIAMTest:
             results["delete_bucket"] = True
             log.info(f"  ✓ DeleteBucket successful")
         except ClientError as e:
-            log.warning(f"  ✗ DeleteBucket failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ DeleteBucket failed: {describe_client_error(e)}")
 
         return results
 
@@ -671,7 +690,7 @@ class RGWAccountIAMTest:
             log.info(f"  ✓ CreateTopic successful")
             log.info(f"  Topic ARN: {topic_arn}")
         except ClientError as e:
-            log.warning(f"  ✗ CreateTopic failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ CreateTopic failed: {describe_client_error(e)}")
 
         # Test ListTopics
         try:
@@ -681,7 +700,7 @@ class RGWAccountIAMTest:
                 results["list_topics"] = True
                 log.info(f"  ✓ ListTopics successful ({len(response['Topics'])} topics)")
         except ClientError as e:
-            log.warning(f"  ✗ ListTopics failed: {e.response['Error']['Code']}")
+            log.warning(f"  ✗ ListTopics failed: {describe_client_error(e)}")
 
         # Test Publish
         if topic_arn:
@@ -696,7 +715,7 @@ class RGWAccountIAMTest:
                 results["publish"] = True
                 log.info(f"  ✓ Publish successful")
             except ClientError as e:
-                log.warning(f"  ✗ Publish failed: {e.response['Error']['Code']}")
+                log.warning(f"  ✗ Publish failed: {describe_client_error(e)}")
 
         # Test DeleteTopic
         if topic_arn:
@@ -708,7 +727,7 @@ class RGWAccountIAMTest:
                 results["delete_topic"] = True
                 log.info(f"  ✓ DeleteTopic successful")
             except ClientError as e:
-                log.warning(f"  ✗ DeleteTopic failed: {e.response['Error']['Code']}")
+                log.warning(f"  ✗ DeleteTopic failed: {describe_client_error(e)}")
 
         return results
 
@@ -1066,8 +1085,12 @@ Examples:
             test.cleanup()
             account_mgr.cleanup_accounts()
 
-        log.info("\n✓ All tests completed successfully")
-        return 0
+        exit_code = results_exit_code(s3_results + sns_results)
+        if exit_code:
+            log.error("One or more IAM S3/SNS checks failed")
+        else:
+            log.info("\n✓ All tests completed successfully")
+        return exit_code
 
     except Exception as e:
         log.error(f"\n✗ Test failed with error: {e}")

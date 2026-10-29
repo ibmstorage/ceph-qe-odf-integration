@@ -452,7 +452,7 @@ class CORSTest:
 
             result = {
                 "status_code": response.status_code,
-                "headers": dict(response.headers),
+                "headers": requests.structures.CaseInsensitiveDict(response.headers),
                 "success": response.status_code in [200, 204],
             }
 
@@ -525,7 +525,7 @@ class CORSTest:
 
             result = {
                 "status_code": response.status_code,
-                "headers": dict(response.headers),
+                "headers": requests.structures.CaseInsensitiveDict(response.headers),
                 "success": 200 <= response.status_code < 300,
             }
 
