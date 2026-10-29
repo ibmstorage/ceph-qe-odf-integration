@@ -1119,8 +1119,8 @@ Examples:
                 "or both --pod-name and --namespace"
             )
 
-    # Validate pod parameters for user creation
-    if args.create_users > 0:
+    # OCP mode discovers the tools pod inside run_workflow.
+    if args.create_users > 0 and not args.ocp_mode:
         if args.pod_name and not args.namespace:
             parser.error("--namespace is required when --pod-name is specified")
         if args.namespace and not args.pod_name:

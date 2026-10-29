@@ -157,7 +157,9 @@ class TestSuiteRunner:
         self.results = []
         self.start_time = None
         self.end_time = None
-        self.script_dir = Path(__file__).parent/"tests"
+        root = Path(__file__).parent
+        legacy = root / "legacy"
+        self.script_dir = legacy if legacy.is_dir() else root / "tests"
         log.info(self.script_dir)
 
     def discover_tests(self):
@@ -272,91 +274,14 @@ class TestSuiteRunner:
 
     def _build_ocp_test_command(self, script_path):
         """Build command for OCP-focused scripts (rgw_account_operations.py, rgw_versioned_operations.py)."""
-        cmd = [sys.executable, str(script_path)]
-        script_name = script_path.name
-
-        # Check if OCP mode is requested or if we have credentials
-        has_credentials = (
-            self.config.get("access_key") and
-            self.config.get("secret_key") and
-            self.config.get("endpoint_url")
-        )
-        ocp_mode = self.config.get("ocp_mode", False)
-
-        if script_name == "rgw_account_operations.py":
-            # This script is primarily for OCP auto-discovery
-            # But can also work with explicit credentials
-            if has_credentials:
-                cmd.extend(["--endpoint-url", self.config["endpoint_url"]])
-                # Note: This script creates its own users via radosgw-admin
-                # It doesn't take access-key/secret-key as inputs
-
-            if self.config.get("namespace"):
-                cmd.extend(["--namespace", self.config["namespace"]])
-
-            if self.config.get("account_name"):
-                cmd.extend(["--account-name", self.config["account_name"]])
-
-            # Add test scale parameters
-            if self.config.get("num_users"):
-                cmd.extend(["--num-users", str(self.config["num_users"])])
-
-            if self.config.get("num_buckets"):
-                cmd.extend(["--num-buckets", str(self.config["num_buckets"])])
-
-        elif script_name == "rgw_versioned_operations.py":
-            # This script can work in OCP mode or with credentials
-            if ocp_mode or not has_credentials:
-                cmd.append("--ocp-mode")
-                cmd.append("--create-user")
-
-                if self.config.get("namespace"):
-                    cmd.extend(["--namespace", self.config["namespace"]])
-
-                if self.config.get("pod_name"):
-                    cmd.extend(["--pod-name", self.config["pod_name"]])
-            else:
-                # Use provided credentials
-                cmd.extend(["--endpoint-url", self.config["endpoint_url"]])
-                cmd.extend(["--access-key", self.config["access_key"]])
-                cmd.extend(["--secret-key", self.config["secret_key"]])
-
-            if self.config.get("region"):
-                cmd.extend(["--region", self.config["region"]])
-
-            if self.config.get("no_verify_ssl"):
-                cmd.append("--no-verify-ssl")
-
-            # Add bucket name prefix for isolation
-            bucket_prefix = self.config.get("bucket_prefix", "test")
-            cmd.extend(["--bucket-name", f"{bucket_prefix}-versioned-bucket"])
-
-            # Add version count if specified
-            if self.config.get("version_count"):
-                cmd.extend(["--version-count", str(self.config["version_count"])])
-
-        elif script_name == "rgw_operations.py":
-            # This script can work in OCP mode or with credentials
-            if ocp_mode or not has_credentials:
-                cmd.append("--ocp-mode")
-
-        elif script_name == "test_rgw_bucket_policy.py":
-            # This script can work in OCP mode or with credentials
-            if ocp_mode or not has_credentials:
-                cmd.append("--ocp-mode")
-                cmd.append("--create-user")
-
-        elif script_name == "test_rgw_account_iam_policies.py":
-            # This script can work in OCP mode or with credentials
-            if ocp_mode or not has_credentials:
-                cmd.append("--ocp-mode")
-
-        elif script_name == "test_rgw_object_lock.py":
-            # This script can work in OCP mode or with credentials
-            if ocp_mode or not has_credentials:
-                cmd.append("--ocp-mode")
-
-        self._extend_rgw_admin_args(cmd, script_path)
+        # All children share the same mode, endpoint, credential and site handling.
+        cmd = self._build_ocp_standard_test_command(script_path)
+        supported = set(re.findall(r"--[a-zA-Z0-9][a-zA-Z0-9-]*", self._get_script_args(script_path)))
+        for name in ("account_name", "num_users", "num_buckets", "pod_name", "version_count"):
+            option = "--" + name.replace("_", "-")
+            value = self.config.get(name)
+            if option in supported and value is not None:
+                cmd.extend([option, str(value)])
         return cmd
 
     def _build_ocp_standard_test_command(self, script_path):
@@ -373,7 +298,11 @@ class TestSuiteRunner:
 
         # Match complete option names: --namespace must not match --ocp-namespace.
         script_args = set(re.findall(r"--[a-zA-Z0-9][a-zA-Z0-9-]*", self._get_script_args(script_path)))
-        native_ocp = "--ocp-mode" in script_args
+        has_credentials = all(self.config.get(name) for name in
+                              ("endpoint_url", "access_key", "secret_key"))
+        native_ocp = "--ocp-mode" in script_args and (
+            self.config.get("use_ocp") or self.config.get("ocp_mode") or not has_credentials
+        )
         if native_ocp:
             cmd.append("--ocp-mode")
             namespace_flag = next(

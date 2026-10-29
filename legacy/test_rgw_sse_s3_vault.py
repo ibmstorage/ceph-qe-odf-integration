@@ -1664,8 +1664,8 @@ def main():
         bucket1 = f"sse-per-object-test-{int(time.time())}"
         bucket2 = f"sse-per-bucket-test-{int(time.time())}"
 
-        test.create_bucket(bucket1)
-        test.create_bucket(bucket2)
+        if not test.create_bucket(bucket1) or not test.create_bucket(bucket2):
+            raise SSETestException("Failed to create SSE test buckets")
 
         # Run per-object encryption tests
         result1 = test.test_per_object_encryption(bucket1)
@@ -1693,7 +1693,10 @@ def main():
         )
         exit_code = 0 if passed_tests == total_tests and total_tests > 0 else 1
 
-        log.info("\n✓ All tests completed")
+        if exit_code:
+            log.error("SSE tests failed: %s/%s checks passed", passed_tests, total_tests)
+        else:
+            log.info("\n✓ All tests completed")
         return exit_code
 
     except Exception as e:

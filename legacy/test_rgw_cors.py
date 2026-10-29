@@ -864,15 +864,11 @@ Examples:
         log.info("OCP MODE ENABLED - Auto-discovering RGW and creating test user")
         log.info("=" * 80)
 
-        # Discover RGW endpoint
-        endpoint_url = discover_rgw_endpoint_ocp(args.namespace)
+        # The runner supplies an externally reachable route. Only discover when absent.
+        endpoint_url = args.endpoint_url or discover_rgw_endpoint_ocp(args.namespace)
         if not endpoint_url:
-            if args.endpoint_url:
-                log.warning("Auto-discovery failed, using provided --endpoint-url")
-                endpoint_url = args.endpoint_url
-            else:
-                log.error("Could not discover RGW endpoint and no --endpoint-url provided")
-                sys.exit(1)
+            log.error("Could not discover RGW endpoint and no --endpoint-url provided")
+            sys.exit(1)
 
         args.endpoint_url = endpoint_url
 

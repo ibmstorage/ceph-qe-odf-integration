@@ -43,19 +43,43 @@ class ChildSiteTests(unittest.TestCase):
                       no_verify_ssl=True, log_level='INFO', cleanup=True,
                       endpoint_url='https://store.example', access_key='key', secret_key='secret')
         runner = suite.TestSuiteRunner(config)
-        self.assertEqual(len(runner.discover_tests()), 10)
+        discovered = runner.discover_tests()
+        self.assertEqual(len(discovered), 10)
+        self.assertEqual(set(discovered), set(CHILDREN))
         original = argparse.ArgumentParser.parse_args
-        for child in CHILDREN:
+        for child in discovered:
             with self.subTest(child=child.name):
                 command = runner.build_test_command(child)
-                def stop_after_parse(parser, args=None, namespace=None):
+                captured = []
+                def capture_parse(parser, args=None, namespace=None):
                     parsed = original(parser, args, namespace)
+                    captured.append(parsed)
                     for name, value in SITE.items():
                         self.assertEqual(getattr(parsed, name), value)
-                    raise Parsed()
-                with patch.object(sys, 'argv', command[1:]), patch.object(argparse.ArgumentParser, 'parse_args', stop_after_parse):
-                    with self.assertRaises(Parsed):
+                    return parsed
+                # Run actual startup validation, stopping only at external I/O.
+                with patch.object(sys, 'argv', command[1:]), \
+                     patch.object(argparse.ArgumentParser, 'parse_args', capture_parse), \
+                     patch.object(argparse.ArgumentParser, 'error', side_effect=AssertionError('invalid child command')) as error, \
+                     patch.object(subprocess, 'run', side_effect=Parsed()) as external:
+                    try:
                         runpy.run_path(str(child), run_name='__main__')
+                    except (Parsed, SystemExit):
+                        pass
+                error.assert_not_called()
+                self.assertTrue(captured, 'child did not parse arguments')
+                self.assertTrue(external.called, 'child stopped before reaching external I/O')
+
+    def test_standard_mode_keeps_explicit_credentials(self):
+        config = dict(SITE, endpoint_url='https://store.example', access_key='key', secret_key='secret')
+        runner = suite.TestSuiteRunner(config)
+        for filename in ('rgw_operations.py', 'test_rgw_bucket_policy.py', 'test_rgw_object_lock.py'):
+            with self.subTest(child=filename):
+                command = runner.build_test_command(runner.script_dir / filename)
+                self.assertNotIn('--ocp-mode', command)
+                self.assertEqual(command[command.index('--endpoint-url') + 1], config['endpoint_url'])
+                self.assertEqual(command[command.index('--access-key') + 1], 'key')
+                self.assertEqual(command[command.index('--secret-key') + 1], 'secret')
 
     def load(self, path):
         spec = importlib.util.spec_from_file_location('child_' + path.stem, path)
