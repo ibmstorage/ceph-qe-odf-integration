@@ -230,6 +230,7 @@ spec:
           args:
             - server
             - -dev
+            - -dev-no-store-token
             - -dev-root-token-id={VAULT_DEV_ROOT_TOKEN}
             - -dev-listen-address=0.0.0.0:{VAULT_SERVER_PORT}
           env:
