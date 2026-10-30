@@ -437,7 +437,7 @@ class STSRoleTest:
             email = f"{user_id}@example.com"
 
             # Create user with full capabilities for IAM/STS operations
-            caps = "users=*;buckets=*;metadata=*;usage=*;zone=*;roles=*"
+            caps = "users=*;buckets=*;metadata=*;usage=*;zone=*;roles=*;oidc-provider=*"
 
             user_info = self.ocp_user_manager.create_rgw_user(
                 user_id=user_id,
@@ -524,6 +524,8 @@ class STSRoleTest:
             federated: If True, create policy for federated (web identity) access
         """
         if federated:
+            if not principal_arn:
+                raise STSTestException("Web identity requires a registered OIDC provider ARN")
             # Trust policy for AssumeRoleWithWebIdentity
             trust_policy = {
                 "Version": "2012-10-17",
@@ -531,7 +533,7 @@ class STSRoleTest:
                     {
                         "Effect": "Allow",
                         "Principal": {
-                            "Federated": "arn:aws:iam:::oidc-provider/localhost:8180/realms/master"
+                            "Federated": principal_arn
                         },
                         "Action": ["sts:AssumeRoleWithWebIdentity"],
                     }
@@ -904,35 +906,35 @@ class STSRoleTest:
         log.info("Starting AssumeRoleWithWebIdentity Tests")
         log.info("=" * 80)
 
-        all_results = []
-        policies = self.get_permission_policies()
-
-        # Create a simple JWT token for testing (in production, this would be from OIDC provider)
-        # For RGW testing, a simple token string may suffice depending on configuration
-        # web_identity_token = "test-web-identity-token-12345"
-        keycloak1 = Keycloak()
-        web_identity_token = "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJCYXcycmFvNVJRZ1FoT3hmUFpmMFJLZnVrTWRHbGEwNTZZTjRlTGliTG13In0.eyJleHAiOjE3ODIyMDUyMjUsImlhdCI6MTc4MjIwMTYyNSwianRpIjoiYzIyNDBmMmItYTIyMy00NGM3LTkyMmItNDQ5NTk1YjU4ODUzIiwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MTgwL3JlYWxtcy9tYXN0ZXIiLCJhdWQiOlsiYWNjb3VudCIsIm1hc3Rlci1yZWFsbSJdLCJzdWIiOiIzMThhOThjZi0zNmFmLTRhN2MtOTRmOS0wZmIzYWMwMzE1NmYiLCJ0eXAiOiJCZWFyZXIiLCJhenAiOiJzdHNfY2xpZW50IiwiYWNyIjoiMSIsInJlYWxtX2FjY2VzcyI6eyJyb2xlcyI6WyJjcmVhdGUtcmVhbG0iLCJkZWZhdWx0LXJvbGVzLW1hc3RlciIsIm9mZmxpbmVfYWNjZXNzIiwiYWRtaW4iLCJ1bWFfYXV0aG9yaXphdGlvbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7Im1hc3Rlci1yZWFsbSI6eyJyb2xlcyI6WyJ2aWV3LXJlYWxtIiwidmlldy1pZGVudGl0eS1wcm92aWRlcnMiLCJtYW5hZ2UtaWRlbnRpdHktcHJvdmlkZXJzIiwiaW1wZXJzb25hdGlvbiIsImNyZWF0ZS1jbGllbnQiLCJtYW5hZ2UtdXNlcnMiLCJxdWVyeS1yZWFsbXMiLCJ2aWV3LWF1dGhvcml6YXRpb24iLCJxdWVyeS1jbGllbnRzIiwicXVlcnktdXNlcnMiLCJtYW5hZ2UtZXZlbnRzIiwibWFuYWdlLXJlYWxtIiwidmlldy1ldmVudHMiLCJ2aWV3LXVzZXJzIiwidmlldy1jbGllbnRzIiwibWFuYWdlLWF1dGhvcml6YXRpb24iLCJtYW5hZ2UtY2xpZW50cyIsInF1ZXJ5LWdyb3VwcyJdfSwiYWNjb3VudCI6eyJyb2xlcyI6WyJtYW5hZ2UtYWNjb3VudCIsIm1hbmFnZS1hY2NvdW50LWxpbmtzIiwidmlldy1wcm9maWxlIl19fSwic2NvcGUiOiJvcGVuaWQgZW1haWwgcHJvZmlsZSBzZXNzaW9uX3RhZ3Nfc2NvcGUgc2V0X2F1ZGllbmNlX3Njb3BlIiwiY2xpZW50SG9zdCI6IjEwLjg4LjAuMyIsImVtYWlsX3ZlcmlmaWVkIjpmYWxzZSwicHJlZmVycmVkX3VzZXJuYW1lIjoic2VydmljZS1hY2NvdW50LXN0c19jbGllbnQiLCJjbGllbnRBZGRyZXNzIjoiMTAuODguMC4zIiwiY2xpZW50X2lkIjoic3RzX2NsaWVudCJ9.tvxGxrMCCT0Jd5Mm5qir_I5EQGMvTzjT4mBZc6W_bVRCXFOtUdHRKf0bMrAJSTsttoCJs0FB9-MkfwJmGuGFZeYYmYsGgXPT4ze9LbO2VWa906qqW9K951jq92EUvke1EOz1rUS7jdjUIcP1TgL7wq1njyxljzogkEZw3lQmnstrMaR8ZZV6EMC188Xa52AAxlMh9wx-ldDkSrIgoe8IEhePeBLVXgq-9PqHvFhJSq40cHKHDzVozZ__Qj8VH6N3Gdt836z26P4xLKnv3yUv1W1erKRo-EZYMmnLQbqVA2mna7uB6N2qY5niAAGH-qkNQYXQvm4bO5U0fP-1wIRFqQ"
-
-        # Test with full access role
-        log.info("\n--- Test 1: AssumeRoleWithWebIdentity - Full Access ---")
-        role_name = f"sts-test-web-identity-{int(time.time())}"
-        trust_policy = self.create_trust_policy(federated=True)
-
+        provider = None
+        keycloak = None
         try:
-            role_arn = self.create_role_with_policy(role_name, trust_policy, policies["full_access"])
-
-            credentials = self.test_assume_role_with_web_identity(
-                role_arn,
-                web_identity_token,
-                f"{role_name}-session"
+            # An OpenShift route is reachable from both Jenkins and the RGW pod.
+            keycloak = Keycloak(namespace=self.ocp_namespace if self.use_ocp else None)
+            response = self.iam_client.create_open_id_connect_provider(
+                Url=keycloak.issuer_url,
+                ClientIDList=[keycloak.client_id],
+                ThumbprintList=keycloak.get_thumbprints(),
             )
-            results = self.test_s3_operations_with_credentials(credentials, "web_identity_full_access")
-            all_results.append(results)
-        except Exception as e:
-            log.warning(f"AssumeRoleWithWebIdentity test failed: {e}")
-            log.info("This may be expected if RGW is not configured with OIDC provider")
-
-        return all_results
+            provider = response["OpenIDConnectProviderArn"]
+            trust_policy = self.create_trust_policy(principal_arn=provider, federated=True)
+            role_name = f"sts-test-web-identity-{time.time_ns()}"
+            role_arn = self.create_role_with_policy(role_name, trust_policy, self.get_permission_policies()["full_access"])
+            credentials = self.test_assume_role_with_web_identity(
+                role_arn, keycloak.get_token(), f"{role_name}-session"
+            )
+            result = self.test_s3_operations_with_credentials(credentials, "web_identity_full_access")
+            if not all(result.get(action) is True for action in ("put_object", "get_object", "list_objects", "delete_object")):
+                raise STSTestException("Web identity credentials failed S3 permission checks")
+            return [result]
+        finally:
+            if provider:
+                try:
+                    self.iam_client.delete_open_id_connect_provider(OpenIDConnectProviderArn=provider)
+                except Exception as exc:
+                    log.warning("OIDC provider cleanup failed: %s", exc)
+            if keycloak:
+                keycloak.close()
 
     def cleanup(self):
         """Clean up created resources"""

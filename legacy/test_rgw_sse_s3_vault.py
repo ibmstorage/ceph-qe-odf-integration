@@ -33,7 +33,7 @@ from botocore.exceptions import ClientError
 log = logging.getLogger(__name__)
 
 VAULT_DEV_ROOT_TOKEN = "devroot"
-VAULT_IMAGE = "hashicorp/vault:1.15"
+VAULT_IMAGE = os.environ.get("RGW_VAULT_IMAGE", "docker.io/hashicorp/vault:1.15")
 VAULT_SERVER_NAME = "vault"
 VAULT_AGENT_NAME = "vault-agent"
 VAULT_SERVER_PORT = 8200

@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 def describe_client_error(error):
     """Keep malformed RGW errors visible without masking them with KeyError."""
     response = error.response or {}
-    detail = response.get("Error") or {}
+    detail = response.get("Error") or response
     metadata = response.get("ResponseMetadata") or {}
     return (
         f"{detail.get('Code', 'Unknown')}: {detail.get('Message', str(error))}; "
@@ -674,7 +674,8 @@ class RGWAccountIAMTest:
             "service": "SNS",
             "create_topic": False,
             "list_topics": False,
-            "publish": False,
+            "subscribe_notification": False,
+            "emit_object_event": False,
             "delete_topic": False
         }
 
@@ -702,20 +703,40 @@ class RGWAccountIAMTest:
         except ClientError as e:
             log.warning(f"  ✗ ListTopics failed: {describe_client_error(e)}")
 
-        # Test Publish
+        # RGW topics receive bucket events; they do not implement AWS SNS Publish.
         if topic_arn:
+            s3 = self._get_s3_client(credentials)
+            bucket = f"iam-notify-{time.time_ns()}"
+            key = "notification-test.txt"
+            created = False
             try:
-                log.info(f"  Testing Publish to topic")
-                message = f"Test message from {user_name} at {datetime.now()}"
-                sns.publish(
-                    TopicArn=topic_arn,
-                    Message=message,
-                    Subject=f"Test from {user_name}"
+                s3.create_bucket(Bucket=bucket)
+                created = True
+                self.created_buckets.append(bucket)
+                config = {"TopicConfigurations": [{
+                    "Id": "iam-notification", "TopicArn": topic_arn,
+                    "Events": ["s3:ObjectCreated:*"],
+                }]}
+                s3.put_bucket_notification_configuration(Bucket=bucket, NotificationConfiguration=config)
+                observed = s3.get_bucket_notification_configuration(Bucket=bucket)
+                results["subscribe_notification"] = any(
+                    item.get("TopicArn") == topic_arn and "s3:ObjectCreated:*" in item.get("Events", [])
+                    for item in observed.get("TopicConfigurations", [])
                 )
-                results["publish"] = True
-                log.info(f"  ✓ Publish successful")
+                s3.put_object(Bucket=bucket, Key=key, Body=b"RGW notification event")
+                results["emit_object_event"] = True
             except ClientError as e:
-                log.warning(f"  ✗ Publish failed: {describe_client_error(e)}")
+                log.warning("Notification test failed: %s", describe_client_error(e))
+            finally:
+                if created:
+                    # Clear subscriptions before deleting the topic, even after failure.
+                    try:
+                        s3.put_bucket_notification_configuration(Bucket=bucket, NotificationConfiguration={})
+                        s3.delete_object(Bucket=bucket, Key=key)
+                        s3.delete_bucket(Bucket=bucket)
+                        self.created_buckets.remove(bucket)
+                    except ClientError as e:
+                        log.warning("Notification bucket cleanup failed: %s", describe_client_error(e))
 
         # Test DeleteTopic
         if topic_arn:
@@ -823,7 +844,8 @@ class RGWAccountIAMTest:
             log.info(f"\n  {result['user']}:")
             log.info(f"    CreateTopic:   {'✓ PASS' if result['create_topic'] else '✗ FAIL'}")
             log.info(f"    ListTopics:    {'✓ PASS' if result['list_topics'] else '✗ FAIL'}")
-            log.info(f"    Publish:       {'✓ PASS' if result['publish'] else '✗ FAIL'}")
+            log.info(f"    Subscribe:     {'✓ PASS' if result['subscribe_notification'] else '✗ FAIL'}")
+            log.info(f"    Object event:  {'✓ PASS' if result['emit_object_event'] else '✗ FAIL'}")
             log.info(f"    DeleteTopic:   {'✓ PASS' if result['delete_topic'] else '✗ FAIL'}")
 
         log.info("\n" + "=" * 80)

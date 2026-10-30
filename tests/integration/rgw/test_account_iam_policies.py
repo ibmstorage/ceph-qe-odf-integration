@@ -80,3 +80,5 @@ def test_iam_user_sns_operations(iam_test_context):
     result = tester.test_sns_operations(credentials, iam_users[1])
     assert result["create_topic"]
     assert result["list_topics"]
+    assert result["subscribe_notification"]
+    assert result["emit_object_event"]

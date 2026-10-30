@@ -78,30 +78,11 @@ def test_assume_role_policies(sts_tester, policy_key):
 
 
 @pytest.mark.keycloak
-def test_assume_role_with_web_identity(sts_tester, keycloak_available, request):
-    if request.config.getoption("--skip-sts-web-identity") or not keycloak_available:
+def test_assume_role_with_web_identity(sts_tester, request):
+    if request.config.getoption("--skip-sts-web-identity"):
         pytest.skip("WebIdentity tests skipped or Keycloak unavailable")
 
-    from keycloak import Keycloak
-
-    policies = sts_tester.get_permission_policies()
-    role_name = f"sts-webid-{int(time.time())}"
-    trust_policy = sts_tester.create_trust_policy(federated=True)
-    role_arn = sts_tester.create_role_with_policy(
-        role_name, trust_policy, policies["full_access"]
-    )
-
-    keycloak = Keycloak()
-    web_identity_token = getattr(keycloak, "token", None) or getattr(
-        keycloak, "get_token", lambda: None
-    )()
-    if not web_identity_token:
-        pytest.skip("Could not obtain WebIdentity token from Keycloak helper")
-
-    credentials = sts_tester.test_assume_role_with_web_identity(
-        role_arn, web_identity_token, f"{role_name}-session"
-    )
-    result = sts_tester.test_s3_operations_with_credentials(
-        credentials, "web_identity_full_access"
-    )
-    _assert_s3_ops(result)
+    results = sts_tester.run_assume_role_with_web_identity_tests()
+    assert results, "Web identity flow did not execute"
+    for result in results:
+        _assert_s3_ops(result)
