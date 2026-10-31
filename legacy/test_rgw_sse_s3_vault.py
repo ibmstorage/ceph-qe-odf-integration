@@ -9,6 +9,7 @@ Supports:
 """
 
 import argparse
+import base64
 import json
 import logging
 import os
@@ -100,6 +101,7 @@ class OCPVaultManager:
         self.role_id = None
         self.secret_id = None
         self.vault_external_addr = None
+        self.ca_bundle_path = None
         self.vault_internal_addr = (
             f"http://{VAULT_SERVER_NAME}.{namespace}.svc:{VAULT_SERVER_PORT}"
         )
@@ -616,6 +618,33 @@ spec:
             raise SSETestException("rook-ceph-tools pod not found")
         return pod
 
+    def export_route_ca(self):
+        """Trust the cluster ingress CA without disabling hostname or TLS validation."""
+        if self.ca_bundle_path:
+            return self.ca_bundle_path
+        result = self._run_oc(
+            ["get", "secret", "router-ca", "-n", "openshift-ingress-operator",
+             "-o", r"jsonpath={.data.tls\.crt}"], timeout=30,
+        )
+        try:
+            pem = base64.b64decode(result.stdout.strip(), validate=True).decode("ascii")
+        except (ValueError, UnicodeError) as exc:
+            raise SSETestException("Could not decode ingress CA; provide --vault-ca-bundle") from exc
+        if "-----BEGIN CERTIFICATE-----" not in pem:
+            raise SSETestException("Ingress CA is empty; provide --vault-ca-bundle")
+        with tempfile.NamedTemporaryFile(mode="w", prefix="rgw-vault-ca-", suffix=".pem", delete=False) as handle:
+            handle.write(pem)
+            self.ca_bundle_path = handle.name
+        return self.ca_bundle_path
+
+    def cleanup_route_ca(self):
+        if self.ca_bundle_path:
+            try:
+                os.unlink(self.ca_bundle_path)
+            except FileNotFoundError:
+                pass
+            self.ca_bundle_path = None
+
     def setup_vault_on_ocp(self, key_name):
         """Full Vault stack: server, bootstrap, agent, RGW config."""
         self.deploy_vault_server()
@@ -833,16 +862,20 @@ class OCPRGWUserManager:
 class VaultClient:
     """Client for interacting with Vault"""
 
-    def __init__(self, vault_addr, vault_token):
+    def __init__(self, vault_addr, vault_token, ca_bundle=None):
         """
         Initialize Vault client
 
         Args:
             vault_addr: Vault server address
             vault_token: Vault authentication token
+            ca_bundle: Optional PEM CA bundle; normal TLS validation remains enabled
         """
         self.vault_addr = vault_addr.rstrip('/')
         self.vault_token = vault_token
+        if ca_bundle and not os.path.isfile(ca_bundle):
+            raise SSETestException(f"Vault CA bundle does not exist: {ca_bundle}")
+        self.verify = ca_bundle or True
         self.session = requests.Session()
         self.session.headers.update({
             'X-Vault-Token': vault_token
@@ -853,7 +886,8 @@ class VaultClient:
         try:
             response = self.session.get(
                 f"{self.vault_addr}/v1/sys/health",
-                timeout=10
+                timeout=10,
+                verify=self.verify,
             )
             return response.status_code in [200, 429, 472, 473]
         except Exception as e:
@@ -865,7 +899,8 @@ class VaultClient:
         try:
             response = self.session.get(
                 f"{self.vault_addr}/v1/transit/keys/{key_name}",
-                timeout=10
+                timeout=10,
+                verify=self.verify,
             )
             if response.status_code == 200:
                 return response.json()
@@ -887,7 +922,8 @@ class VaultClient:
             response = self.session.post(
                 f"{self.vault_addr}/v1/transit/encrypt/{key_name}",
                 json={"plaintext": plaintext_b64},
-                timeout=10
+                timeout=10,
+                verify=self.verify,
             )
 
             if response.status_code == 200:
@@ -907,7 +943,8 @@ class VaultClient:
             response = self.session.post(
                 f"{self.vault_addr}/v1/transit/decrypt/{key_name}",
                 json={"ciphertext": ciphertext},
-                timeout=10
+                timeout=10,
+                verify=self.verify,
             )
 
             if response.status_code == 200:
@@ -994,11 +1031,13 @@ class SSES3VaultTest:
                 {
                     'ApplyServerSideEncryptionByDefault': {
                         'SSEAlgorithm': algorithm
-                    },
-                    'BucketKeyEnabled': True
+                    }
                 }
             ]
         }
+
+        if algorithm == 'aws:kms':
+            encryption_config['Rules'][0]['BucketKeyEnabled'] = True
 
         try:
             self.s3_client.put_bucket_encryption(
@@ -1526,6 +1565,7 @@ def main():
         '--vault-addr',
         help='Vault server address for integration checks (auto-set with --setup-vault-on-ocp)'
     )
+    parser.add_argument('--vault-ca-bundle', help='PEM CA bundle for the Vault HTTPS endpoint; OCP setup discovers the ingress CA')
     parser.add_argument(
         '--vault-token',
         help='Vault token for integration checks (default: devroot when using OCP Vault)'
@@ -1624,16 +1664,19 @@ def main():
         if args.vault_key_name:
             log.info(f"Vault Key Name: {args.vault_key_name}")
 
-        # Initialize Vault client for integration checks (talks to Vault server directly)
-        if args.vault_addr and args.vault_token:
-            log.info("\nInitializing Vault client...")
-            vault_client = VaultClient(args.vault_addr, args.vault_token)
-
-            if vault_client.health_check():
-                log.info("✓ Vault is healthy")
-            else:
-                log.warning("⚠ Vault health check failed, continuing without Vault tests")
-                vault_client = None
+        # Configured Vault checks are required: do not turn a failed health check into a skip.
+        require_vault = args.setup_vault_on_ocp or bool(args.vault_addr or args.vault_token)
+        if require_vault:
+            if not args.vault_addr or not args.vault_token:
+                raise SSETestException("Vault checks require both --vault-addr and --vault-token")
+            ca_bundle = args.vault_ca_bundle
+            if not ca_bundle and vault_mgr and args.vault_addr == vault_info["vault_addr"]:
+                ca_bundle = vault_mgr.export_route_ca()
+            log.info("Initializing Vault client with certificate verification enabled")
+            vault_client = VaultClient(args.vault_addr, args.vault_token, ca_bundle=ca_bundle)
+            if not vault_client.health_check():
+                raise SSETestException("Required Vault health check failed; check connectivity and --vault-ca-bundle")
+            log.info("✓ Vault is healthy")
 
         # Create RGW user if requested
         if create_user:
@@ -1726,6 +1769,10 @@ def main():
         return 1
 
     finally:
+        if vault_mgr:
+            vault_mgr.cleanup_route_ca()
+        if vault_client:
+            vault_client.session.close()
         if not args.no_cleanup:
             if test:
                 try:
