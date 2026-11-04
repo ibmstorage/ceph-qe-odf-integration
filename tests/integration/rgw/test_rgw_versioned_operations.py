@@ -19,6 +19,7 @@ def _build_versioned_workflow_args(rgw_config, ocp_session):
         access_key=rgw_config.access_key,
         secret_key=rgw_config.secret_key,
         rgw_user=None,
+        rgw_realm=rgw_config.rgw_realm,
         rgw_zonegroup=rgw_config.rgw_zonegroup,
         rgw_zone=rgw_config.rgw_zone,
         region=rgw_config.region,

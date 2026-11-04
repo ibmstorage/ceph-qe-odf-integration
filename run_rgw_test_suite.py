@@ -1014,6 +1014,7 @@ PYTEST_MODULE_MAP = {
     "test_rgw_lifecycle": "test_lifecycle",
     "test_rgw_cors": "test_cors",
     "test_rgw_object_lock": "test_object_lock",
+    "test_rgw_quota": "test_quota",
     "test_rgw_sse_s3_vault": "test_sse_s3_vault",
     "test_rgw_sts_assume_role": "test_sts_assume_role",
     "test_rgw_account_iam_policies": "test_account_iam_policies",
@@ -1023,11 +1024,20 @@ PYTEST_MODULE_MAP = {
 }
 
 
-def build_pytest_command(config, json_report=None, html_report=None):
+def build_pytest_command(config, json_report=None, html_report=None, junit_report=None):
     """Build pytest argv from suite configuration."""
     repo_root = Path(__file__).parent
     integration_dir = repo_root / "tests" / "integration" / "rgw"
-    cmd = [sys.executable, "-m", "pytest", str(integration_dir)]
+    # Resolve selectors before adding options so --tests keeps connection/site flags.
+    requested = config.get("tests") or []
+    modules = []
+    for name in requested:
+        stem = Path(name).stem
+        mapped = PYTEST_MODULE_MAP.get(stem, stem)
+        modules.append(str(integration_dir / f"{mapped}.py"))
+    cmd = [sys.executable, "-m", "pytest", *(modules or [str(integration_dir)]), "-v"]
+    if config.get("log_level"):
+        cmd.extend(["--log-cli-level", config["log_level"]])
 
     if config.get("endpoint_url"):
         cmd.extend(["--rgw-endpoint", config["endpoint_url"]])
@@ -1057,15 +1067,12 @@ def build_pytest_command(config, json_report=None, html_report=None):
         cmd.append("--ocp-mode")
         cmd.append("--create-user")
 
-    requested = config.get("tests") or []
-    if requested:
-        pytest_modules = []
-        for name in requested:
-            stem = Path(name).stem
-            mapped = PYTEST_MODULE_MAP.get(stem, stem.replace("test_rgw_", "test_"))
-            pytest_modules.append(integration_dir / f"{mapped}.py")
-        cmd = [sys.executable, "-m", "pytest"] + [str(p) for p in pytest_modules]
 
+    for option in ("setup_vault_on_ocp", "teardown_vault"):
+        if config.get(option):
+            cmd.append("--" + option.replace("_", "-"))
+    if junit_report:
+        cmd.extend(["--junitxml", junit_report])
     if config.get("parallel"):
         workers = config.get("max_parallel", 4)
         cmd.extend(["-n", str(workers)])
@@ -1078,11 +1085,16 @@ def build_pytest_command(config, json_report=None, html_report=None):
     return cmd
 
 
-def run_pytest_suite(config, json_report=None, html_report=None):
+def run_pytest_suite(config, json_report=None, html_report=None, junit_report=None):
     """Run pytest integration suite and return exit code."""
-    cmd = build_pytest_command(config, json_report=json_report, html_report=html_report)
-    log.info("Running pytest engine: %s", " ".join(cmd))
-    result = subprocess.run(cmd, cwd=Path(__file__).parent)
+    cmd = build_pytest_command(config, json_report=json_report, html_report=html_report,
+                               junit_report=junit_report)
+    safe_cmd = list(cmd)
+    for option in ("--access-key", "--secret-key"):
+        if option in safe_cmd:
+            safe_cmd[safe_cmd.index(option) + 1] = "<redacted>"
+    log.info("Running pytest engine: %s", " ".join(safe_cmd))
+    result = subprocess.run(cmd, cwd=Path(__file__).parent, env=TestSuiteRunner._child_env())
     return result.returncode
 
 
@@ -1248,6 +1260,11 @@ Examples:
         help="Do not print summary to console"
     )
 
+    parser.add_argument("--junit-report", help="JUnit XML report path (pytest engine)")
+    parser.add_argument("--setup-vault-on-ocp", action="store_true",
+                        help="Deploy Vault for pytest SSE-S3 tests")
+    parser.add_argument("--teardown-vault", action="store_true",
+                        help="Remove the pytest Vault stack after the suite")
     args = parser.parse_args()
 
     # Set log level
@@ -1320,6 +1337,10 @@ Examples:
     if args.engine:
         config["engine"] = args.engine
 
+    for option in ("setup_vault_on_ocp", "teardown_vault"):
+        if getattr(args, option):
+            config[option] = True
+
     # Validate required configuration
     # Note: endpoint_url, access_key, secret_key are optional for OCP mode tests
     use_ocp = config.get("use_ocp", False)
@@ -1366,6 +1387,7 @@ Examples:
             config,
             json_report=args.json_report,
             html_report=args.html_report,
+            junit_report=args.junit_report,
         )
         if exit_code != 0:
             log.error("Pytest suite completed with failures")

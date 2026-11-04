@@ -16,11 +16,13 @@ def iam_test_context(rgw_config, ocp_session):
     account_mgr = OCPRGWAccountManager(
         namespace=rgw_config.namespace,
         rgw_realm=rgw_config.rgw_realm,
+        rgw_zonegroup=rgw_config.rgw_zonegroup,
+        rgw_zone=rgw_config.rgw_zone,
     )
     if not account_mgr.check_oc_available():
-        pytest.skip("oc command not available")
+        pytest.fail("oc command not available")
     if not account_mgr.find_toolbox_pod():
-        pytest.skip("Ceph toolbox pod not found")
+        pytest.fail("Ceph toolbox pod not found")
 
     endpoint_url = rgw_config.endpoint
 

@@ -18,6 +18,7 @@ def _build_account_workflow_args(rgw_config, ocp_session):
         account_name=f"pytest-acct-{uuid.uuid4().hex[:8]}",
         account_id=None,
         root_user=None,
+        rgw_realm=rgw_config.rgw_realm,
         rgw_zonegroup=rgw_config.rgw_zonegroup,
         rgw_zone=rgw_config.rgw_zone,
         num_users=2,

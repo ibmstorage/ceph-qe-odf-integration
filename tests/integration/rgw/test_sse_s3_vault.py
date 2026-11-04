@@ -43,7 +43,7 @@ def sse_vault_context(rgw_config, rgw_credentials, vault_stack):
 def sse_bucket(sse_vault_context, rgw_config):
     """Per-test bucket for SSE scenarios."""
     bucket_name = f"{rgw_config.bucket_prefix}-sse-{uuid.uuid4().hex[:8]}"
-    sse_vault_context.create_bucket(bucket_name)
+    assert sse_vault_context.create_bucket(bucket_name)
     yield bucket_name
 
 
@@ -64,4 +64,4 @@ def test_vault_integration(sse_vault_context, sse_bucket, rgw_config, vault_stac
         pytest.skip("Vault stack not configured; use --setup-vault-on-ocp")
     result = sse_vault_context.test_vault_integration(sse_bucket, rgw_config.vault_key_name)
     tests = result.get("tests", {})
-    assert tests.get("vault_encrypt_decrypt", {}).get("success", False)
+    assert tests and all(check.get("success") for check in tests.values())
