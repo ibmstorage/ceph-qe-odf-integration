@@ -1026,7 +1026,7 @@ PYTEST_MODULE_MAP = {
 
 def build_pytest_command(config, json_report=None, html_report=None, junit_report=None):
     """Build pytest argv from suite configuration."""
-    repo_root = Path(__file__).parent
+    repo_root = Path(__file__).resolve().parent
     integration_dir = repo_root / "tests" / "integration" / "rgw"
     # Resolve selectors before adding options so --tests keeps connection/site flags.
     requested = config.get("tests") or []
@@ -1035,7 +1035,11 @@ def build_pytest_command(config, json_report=None, html_report=None, junit_repor
         stem = Path(name).stem
         mapped = PYTEST_MODULE_MAP.get(stem, stem)
         modules.append(str(integration_dir / f"{mapped}.py"))
-    cmd = [sys.executable, "-m", "pytest", *(modules or [str(integration_dir)]), "-v"]
+    # Jenkins checks out ceph-interop beside this repository. Its plugin uses
+    # the same top-level tests/helpers package names and must not load here.
+    cmd = [sys.executable, "-m", "pytest", "-c", str(repo_root / "pytest.ini"),
+           "--confcutdir", str(repo_root), "-p", "no:tests.interop_plugin",
+           *(modules or [str(integration_dir)]), "-v"]
     if config.get("log_level"):
         cmd.extend(["--log-cli-level", config["log_level"]])
 
@@ -1094,7 +1098,12 @@ def run_pytest_suite(config, json_report=None, html_report=None, junit_report=No
         if option in safe_cmd:
             safe_cmd[safe_cmd.index(option) + 1] = "<redacted>"
     log.info("Running pytest engine: %s", " ".join(safe_cmd))
-    result = subprocess.run(cmd, cwd=Path(__file__).parent, env=TestSuiteRunner._child_env())
+    env = TestSuiteRunner._child_env()
+    # This engine owns plugin/config selection; do not inherit another suite's
+    # Python path, plugin list, or pytest options. Keep PATH and KUBECONFIG.
+    for name in ("PYTHONPATH", "PYTEST_PLUGINS", "PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+        env.pop(name, None)
+    result = subprocess.run(cmd, cwd=Path(__file__).resolve().parent, env=env)
     return result.returncode
 
 

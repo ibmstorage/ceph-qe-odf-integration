@@ -25,6 +25,7 @@ def create_rgw_user_ocp(
     display_name,
     rgw_zonegroup=DEFAULT_RGW_ZONEGROUP,
     rgw_zone=DEFAULT_RGW_ZONE,
+    rgw_realm=None,
 ):
     """
     Create an RGW user via radosgw-admin in a ceph-tools pod.
@@ -34,7 +35,7 @@ def create_rgw_user_ocp(
     """
     try:
         log.info("Creating RGW user '%s' via OCP pod...", user_id)
-        zone_flags = rgw_zone_flags_string(rgw_zonegroup, rgw_zone)
+        zone_flags = rgw_zone_flags_string(rgw_zonegroup, rgw_zone, realm=rgw_realm)
         rgw_cmd = (
             f"radosgw-admin user create --uid={user_id} "
             f"--display-name='{display_name}' {zone_flags}"
@@ -63,10 +64,11 @@ def delete_rgw_user_ocp(
     user_id,
     rgw_zonegroup=DEFAULT_RGW_ZONEGROUP,
     rgw_zone=DEFAULT_RGW_ZONE,
+    rgw_realm=None,
 ):
     """Delete an RGW user via radosgw-admin."""
     try:
-        zone_flags = rgw_zone_flags_string(rgw_zonegroup, rgw_zone)
+        zone_flags = rgw_zone_flags_string(rgw_zonegroup, rgw_zone, realm=rgw_realm)
         rgw_cmd = f"radosgw-admin user rm --uid={user_id} {zone_flags}"
         cmd = oc_cmd("rsh", "-n", namespace, pod_name, "bash", "-c", rgw_cmd)
         subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60)
