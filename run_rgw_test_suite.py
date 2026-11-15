@@ -1035,10 +1035,12 @@ def build_pytest_command(config, json_report=None, html_report=None, junit_repor
         stem = Path(name).stem
         mapped = PYTEST_MODULE_MAP.get(stem, stem)
         modules.append(str(integration_dir / f"{mapped}.py"))
-    # Jenkins checks out ceph-interop beside this repository. Its plugin uses
-    # the same top-level tests/helpers package names and must not load here.
+    # Jenkins checks out ceph-interop beside this repository. Its root conftest
+    # registers both plugins below; neither may load into this suite because
+    # their tests/helpers/framework packages collide with integration imports.
     cmd = [sys.executable, "-m", "pytest", "-c", str(repo_root / "pytest.ini"),
            "--confcutdir", str(repo_root), "-p", "no:tests.interop_plugin",
+           "-p", "no:framework.fixtures",
            *(modules or [str(integration_dir)]), "-v"]
     if config.get("log_level"):
         cmd.extend(["--log-cli-level", config["log_level"]])
