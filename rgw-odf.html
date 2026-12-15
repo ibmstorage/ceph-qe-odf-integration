@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>RGW Test Suite Report</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            border-bottom: 3px solid #007acc;
+            padding-bottom: 10px;
+        }
+        h2 {
+            color: #555;
+            margin-top: 30px;
+        }
+        .summary {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin: 20px 0;
+        }
+        .summary-card {
+            background-color: #f9f9f9;
+            padding: 20px;
+            border-radius: 6px;
+            border-left: 4px solid #007acc;
+        }
+        .summary-card h3 {
+            margin: 0 0 10px 0;
+            color: #666;
+            font-size: 14px;
+            text-transform: uppercase;
+        }
+        .summary-card .value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+        }
+        .summary-card .subvalue {
+            font-size: 14px;
+            color: #666;
+            margin-top: 5px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        th {
+            background-color: #007acc;
+            color: white;
+            font-weight: 600;
+        }
+        tr:hover {
+            background-color: #f5f5f5;
+        }
+        .status-pass {
+            color: #28a745;
+            font-weight: bold;
+        }
+        .status-fail {
+            color: #dc3545;
+            font-weight: bold;
+        }
+        .progress-bar {
+            width: 100%;
+            height: 30px;
+            background-color: #e0e0e0;
+            border-radius: 4px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+        .progress-fill {
+            height: 100%;
+            background-color: #28a745;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+            transition: width 0.3s ease;
+        }
+        .details {
+            background-color: #f9f9f9;
+            padding: 10px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .timestamp {
+            color: #666;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>RGW Test Suite Report</h1>
+
+        <div class="timestamp">
+            <strong>Report Generated:</strong> 2026-06-29T12:37:50.653199<br>
+            <strong>Total Duration:</strong> 303.18 seconds
+        </div>
+
+        <h2>Summary</h2>
+        <div class="summary">
+            <div class="summary-card">
+                <h3>Test Scripts</h3>
+                <div class="value">6/10</div>
+                <div class="subvalue">Success Rate: 60.0%</div>
+                <div class="subvalue">Failed: 4</div>
+            </div>
+            <div class="summary-card">
+                <h3>Test Cases</h3>
+                <div class="value">14/15</div>
+                <div class="subvalue">Success Rate: 93.3%</div>
+                <div class="subvalue">Failed: 1</div>
+            </div>
+            <div class="summary-card">
+                <h3>Duration</h3>
+                <div class="value">5.1m</div>
+                <div class="subvalue">303.2 seconds</div>
+                <div class="subvalue">Avg: 30.3s per script</div>
+            </div>
+            <div class="summary-card">
+                <h3>Overall Status</h3>
+                <div class="value" style="color: #dc3545">
+                    ✗ 4 FAILED
+                </div>
+                <div class="subvalue">1 test case(s) failed</div>
+            </div>
+        </div>
+
+        <div class="progress-bar">
+            <div class="progress-fill" style="width: 60.0%">
+                Scripts: 60.0%
+            </div>
+        </div>
+
+        <div class="progress-bar">
+            <div class="progress-fill" style="width: 93.3%">
+                Test Cases: 93.3%
+            </div>
+        </div>
+
+        <h2>Test Results</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Status</th>
+                    <th>Test Name</th>
+                    <th>Duration (s)</th>
+                    <th>Test Cases</th>
+                    <th>Passed</th>
+                    <th>Failed</th>
+                    <th>Success Rate</th>
+                </tr>
+            </thead>
+            <tbody>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>rgw_account_operations</td>
+                    <td>80.6</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-fail">✗ FAIL</td>
+                    <td>rgw_operations</td>
+                    <td>30.8</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>rgw_versioned_operations</td>
+                    <td>28.9</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-fail">✗ FAIL</td>
+                    <td>test_rgw_account_iam_policies</td>
+                    <td>28.0</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>test_rgw_bucket_policy</td>
+                    <td>25.8</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-fail">✗ FAIL</td>
+                    <td>test_rgw_cors</td>
+                    <td>15.6</td>
+                    <td>1</td>
+                    <td>0</td>
+                    <td style="color: #dc3545; font-weight: bold;">1</td>
+                    <td>0.0%</td>
+                </tr>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>test_rgw_lifecycle</td>
+                    <td>23.6</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>test_rgw_object_lock</td>
+                    <td>15.2</td>
+                    <td>14</td>
+                    <td>14</td>
+                    <td style="color: #28a745; font-weight: normal;">0</td>
+                    <td>100.0%</td>
+                </tr>
+
+                <tr>
+                    <td class="status-fail">✗ FAIL</td>
+                    <td>test_rgw_sse_s3_vault</td>
+                    <td>0.5</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+                <tr>
+                    <td class="status-pass">✓ PASS</td>
+                    <td>test_rgw_sts_assume_role</td>
+                    <td>49.8</td>
+                    <td>-</td>
+                    <td>-</td>
+                    <td style="color: #28a745; font-weight: normal;">-</td>
+                    <td>-</td>
+                </tr>
+
+            </tbody>
+        </table>
+
+        <h2>Detailed Output</h2>
+
+        <h3 class="status-pass">✓ PASS - rgw_account_operations</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 80.56s
+
+
+--- STDERR ---
+2026-06-29 12:32:53,467 - INFO - ✓ Logged into OCP as: IAM#tejas.chandramouli@ibm.com
+2026-06-29 12:32:53,468 - INFO - Searching for ceph-tools pod in OCP cluster...
+2026-06-29 12:32:54,915 - INFO - Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f in namespace: openshift-storage
+2026-06-29 12:32:54,916 - INFO - ================================================================================
+2026-06-29 12:32:54,916 - INFO - STEP 1: Create RGW Root Account
+2026-06-29 12:32:54,916 - INFO - ================================================================================
+2026-06-29 12:32:54,916 - INFO - Creating RGW root account: test-account-0xmrtq
+2026-06-29 12:32:54,916 - INFO - ['oc', 'rsh', '-n', 'openshift-storage', 'rook-ceph-tools-6d97cf5df7-7pn8f', 'bash', '-c', 'radosgw-admin account create --account-name=test-account-0xmrtq --rgw-zonegroup my-store --rgw-zone my-store']
+2026-06-29 12:32:57,575 - INFO - Account created successfully
+2026-06-29 12:32:57,576 - INFO -   Account 
+... (truncated)
+        </div>
+
+        <h3 class="status-fail">✗ FAIL - rgw_operations</h3>
+        <div class="details">
+Exit Code: 1
+Duration: 30.82s
+Error: 2026-06-29 12:34:18,656 - ERROR - Failed to create RGW user: command terminated with exit code 17
+
+
+--- STDERR ---
+2026-06-29 12:34:12,730 - INFO - ================================================================================
+2026-06-29 12:34:12,730 - INFO - OCP Mode: Auto-discovering RGW endpoint
+2026-06-29 12:34:12,730 - INFO - ================================================================================
+2026-06-29 12:34:13,421 - INFO - Searching for ceph-tools pod in OCP cluster...
+2026-06-29 12:34:15,062 - INFO - Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f in namespace: openshift-storage
+2026-06-29 12:34:15,063 - INFO - Discovering RGW endpoint in namespace: openshift-storage
+2026-06-29 12:34:15,812 - INFO - Found RGW route: https://rgw-s3-openshift-storage.odf-rgw-au-syd-1-bx2-16x6-cffe26d5591c2540c76d169b6ad7ad82-0000.au-syd.containers.appdomain.cloud
+2026-06-29 12:34:15,812 - INFO - ================================================================================
+2026-06-29 12:34:15,812 - INFO - OCP Configuration:
+2026-06-29 12:34:15,813 - INFO -   Namespace: openshift-storag
+... (truncated)
+        </div>
+
+        <h3 class="status-pass">✓ PASS - rgw_versioned_operations</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 28.86s
+
+
+--- STDERR ---
+2026-06-29 12:34:43,521 - INFO - ================================================================================
+2026-06-29 12:34:43,521 - INFO - RGW VERSIONED BUCKET OPERATIONS
+2026-06-29 12:34:43,521 - INFO - (OCP/OpenShift Mode)
+2026-06-29 12:34:43,521 - INFO - ================================================================================
+2026-06-29 12:34:43,521 - INFO - 
+================================================================================
+2026-06-29 12:34:43,521 - INFO - OCP SETUP: Discovering RGW Infrastructure
+2026-06-29 12:34:43,521 - INFO - ================================================================================
+2026-06-29 12:34:43,521 - INFO - Searching for ceph-tools pod in OCP cluster...
+2026-06-29 12:34:44,787 - INFO - ✓ Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f
+2026-06-29 12:34:44,787 - INFO -   Namespace: openshift-storage
+2026-06-29 12:34:44,787 - INFO - Getting RGW endpoint from OCP cluster...
+2026-06-29 12:34:45,483 - INFO - ✓ Found 
+... (truncated)
+        </div>
+
+        <h3 class="status-fail">✗ FAIL - test_rgw_account_iam_policies</h3>
+        <div class="details">
+Exit Code: 1
+Duration: 28.01s
+Error: 2026-06-29 12:35:34 - __main__ - ERROR -
+
+
+--- STDERR ---
+2026-06-29 12:35:12 - __main__ - INFO - ================================================================================
+2026-06-29 12:35:12 - __main__ - INFO - RGW Account IAM Policy Test Script
+2026-06-29 12:35:12 - __main__ - INFO - ================================================================================
+2026-06-29 12:35:12 - __main__ - INFO - Mode: OCP (Auto-Discovery)
+2026-06-29 12:35:12 - __main__ - INFO - OCP Namespace: openshift-storage
+2026-06-29 12:35:12 - __main__ - INFO - Region: us-east-1
+2026-06-29 12:35:12 - __main__ - INFO - IAM Users to Create: 2
+2026-06-29 12:35:12 - __main__ - INFO - ================================================================================
+2026-06-29 12:35:13 - __main__ - INFO - oc command is available
+2026-06-29 12:35:13 - __main__ - INFO - Finding Ceph toolbox pod in namespace: openshift-storage
+2026-06-29 12:35:14 - __main__ - INFO - Found toolbox pod: rook-ceph-tools-6d97cf5df7-7pn8f
+2026-06-29 12:35:14 - __main__ - INFO - 
+=======
+... (truncated)
+        </div>
+
+        <h3 class="status-pass">✓ PASS - test_rgw_bucket_policy</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 25.75s
+
+
+--- STDERR ---
+2026-06-29 12:35:40,401 - INFO - ================================================================================
+2026-06-29 12:35:40,401 - INFO - OCP Mode: Auto-discovering RGW endpoint
+2026-06-29 12:35:40,401 - INFO - ================================================================================
+2026-06-29 12:35:41,886 - INFO - ✓ Logged into OCP as: IAM#tejas.chandramouli@ibm.com
+2026-06-29 12:35:41,887 - INFO - Searching for ceph-tools pod...
+2026-06-29 12:35:43,669 - INFO - Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f in namespace: openshift-storage
+2026-06-29 12:35:43,670 - INFO - Discovering RGW endpoint in namespace: openshift-storage
+2026-06-29 12:35:44,394 - INFO - Found RGW route: https://rgw-s3-openshift-storage.odf-rgw-au-syd-1-bx2-16x6-cffe26d5591c2540c76d169b6ad7ad82-0000.au-syd.containers.appdomain.cloud
+2026-06-29 12:35:44,394 - INFO - Creating RGW user 'policy-owner-1dlw30lw' via OCP pod...
+2026-06-29 12:35:47,082 - INFO - User created: policy-owner-1dlw30l
+... (truncated)
+        </div>
+
+        <h3 class="status-fail">✗ FAIL - test_rgw_cors</h3>
+        <div class="details">
+Exit Code: 1
+Duration: 15.63s
+
+Test Cases: 1 total, 0 passed, 1 failed
+Success Rate: 0.0%
+Error: 2026-06-29 12:36:21,494 - ERROR - Failed to create bucket test-cors-bucket: An error occurred (AccessDenied) when calling the CreateBucket operation: None
+
+
+--- STDERR ---
+2026-06-29 12:36:06,457 - INFO - ================================================================================
+2026-06-29 12:36:06,457 - INFO - OCP MODE ENABLED - Auto-discovering RGW and creating test user
+2026-06-29 12:36:06,457 - INFO - ================================================================================
+2026-06-29 12:36:06,457 - INFO - Auto-discovering RGW endpoint in OCP namespace: openshift-storage
+2026-06-29 12:36:07,355 - INFO - Discovered RGW endpoint from route: https://rgw-s3-openshift-storage.odf-rgw-au-syd-1-bx2-16x6-cffe26d5591c2540c76d169b6ad7ad82-0000.au-syd.containers.appdomain.cloud
+2026-06-29 12:36:07,356 - INFO - Creating RGW user via radosgw-admin: cors-test-user-1782716767
+2026-06-29 12:36:13,270 - INFO - Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f
+2026-06-29 12:36:20,882 - INFO - Created RGW user: cors-test-user-1782716767
+2026-06-29 12:36:20,883 - INFO -   Access Key: test-cors-test-user-1782716767
+2026-06-29 12:36:20,883 - INFO - OCP m
+... (truncated)
+        </div>
+
+        <h3 class="status-pass">✓ PASS - test_rgw_lifecycle</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 23.63s
+
+
+--- STDERR ---
+2026-06-29 12:36:21,928 - INFO - ================================================================================
+2026-06-29 12:36:21,928 - INFO - OCP Mode: Auto-discovering RGW endpoint
+2026-06-29 12:36:21,928 - INFO - ================================================================================
+2026-06-29 12:36:23,710 - INFO - ✓ Logged into OCP as: IAM#tejas.chandramouli@ibm.com
+2026-06-29 12:36:23,710 - INFO - Searching for ceph-tools pod...
+2026-06-29 12:36:27,421 - INFO - Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f in namespace: openshift-storage
+2026-06-29 12:36:27,422 - INFO - Discovering RGW endpoint in namespace: openshift-storage
+2026-06-29 12:36:28,116 - INFO - Found RGW route: https://rgw-s3-openshift-storage.odf-rgw-au-syd-1-bx2-16x6-cffe26d5591c2540c76d169b6ad7ad82-0000.au-syd.containers.appdomain.cloud
+2026-06-29 12:36:28,117 - INFO - ================================================================================
+2026-06-29 12:36:28,117 - INFO - OCP Config
+... (truncated)
+        </div>
+
+        <h3 class="status-pass">✓ PASS - test_rgw_object_lock</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 15.22s
+
+Test Cases: 14 total, 14 passed, 0 failed
+Success Rate: 100.0%
+Error: 2026-06-29 12:37:00,339 - ERROR - Failed to delete bucket: An error occurred (BucketNotEmpty) when calling the DeleteBucket operation: None
+
+
+--- STDERR ---
+2026-06-29 12:36:45,415 - INFO - ================================================================================
+2026-06-29 12:36:45,416 - INFO - RGW OBJECT LOCK (WORM) TESTING
+2026-06-29 12:36:45,416 - INFO - (OCP/OpenShift Mode)
+2026-06-29 12:36:45,416 - INFO - ================================================================================
+2026-06-29 12:36:45,416 - INFO - 
+================================================================================
+2026-06-29 12:36:45,416 - INFO - OCP SETUP
+2026-06-29 12:36:45,416 - INFO - ================================================================================
+2026-06-29 12:36:45,416 - INFO - Searching for ceph-tools pod...
+2026-06-29 12:36:47,133 - INFO - ✓ Found ceph-tools pod: rook-ceph-tools-6d97cf5df7-7pn8f (namespace: openshift-storage)
+2026-06-29 12:36:47,134 - INFO - Getting RGW endpoint...
+2026-06-29 12:36:52,918 - INFO - ✓ Found RGW endpoint: https://rgw-s3-openshift-storage.odf-rgw-au-syd-1-bx2-16x6-cffe26d5591c2540c76d169b6
+... (truncated)
+        </div>
+
+        <h3 class="status-fail">✗ FAIL - test_rgw_sse_s3_vault</h3>
+        <div class="details">
+Exit Code: 2
+Duration: 0.46s
+Error: [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+
+
+--- STDERR ---
+usage: test_rgw_sse_s3_vault.py [-h] --rgw-endpoint RGW_ENDPOINT
+                                [--access-key ACCESS_KEY]
+                                [--secret-key SECRET_KEY] [--create-user]
+                                [--ocp-namespace OCP_NAMESPACE]
+                                [--vault-addr VAULT_ADDR]
+                                [--vault-token VAULT_TOKEN]
+                                [--vault-key-name VAULT_KEY_NAME]
+                                [--region REGION]
+                                [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+                                [--no-cleanup]
+test_rgw_sse_s3_vault.py: error: the following arguments are required: --rgw-endpoint
+
+        </div>
+
+        <h3 class="status-pass">✓ PASS - test_rgw_sts_assume_role</h3>
+        <div class="details">
+Exit Code: 0
+Duration: 49.77s
+Error: 2026-06-29 12:37:33 - __main__ - ERROR - AssumeRoleWithWebIdentity failed: An error occurred (AccessDenied) when calling the AssumeRoleWithWebIdentity operation: None
+
+
+--- STDERR ---
+2026-06-29 12:37:01 - __main__ - INFO - ================================================================================
+2026-06-29 12:37:01 - __main__ - INFO - RGW STS AssumeRole Test Script
+2026-06-29 12:37:01 - __main__ - INFO - ================================================================================
+2026-06-29 12:37:01 - __main__ - INFO - Mode: Full OCP Mode (auto-discovery enabled)
+2026-06-29 12:37:01 - __main__ - INFO - OCP Namespace: openshift-storage
+2026-06-29 12:37:02 - __main__ - INFO - oc command is available
+2026-06-29 12:37:02 - __main__ - INFO - Finding Ceph toolbox pod in namespace: openshift-storage
+2026-06-29 12:37:02 - __main__ - INFO - Found toolbox pod: rook-ceph-tools-6d97cf5df7-7pn8f
+2026-06-29 12:37:02 - __main__ - INFO - Auto-discovering RGW endpoint...
+2026-06-29 12:37:02 - __main__ - INFO - Auto-discovering RGW endpoint in namespace: openshift-storage
+2026-06-29 12:37:03 - __main__ - INFO - Discovered RGW endpoint from route: https://rgw-s3-openshift-
+... (truncated)
+        </div>
+
+    </div>
+</body>
+</html>
