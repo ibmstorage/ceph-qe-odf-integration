@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pytest
 
-from test_rgw_cors import CORSTest, REQUESTS_AVAILABLE
+from legacy.test_rgw_cors import CORSTest, REQUESTS_AVAILABLE
 
 pytestmark = pytest.mark.skipif(not REQUESTS_AVAILABLE, reason="requests library required")
 

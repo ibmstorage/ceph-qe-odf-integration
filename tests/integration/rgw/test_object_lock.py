@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from test_rgw_object_lock import ObjectLockTester
+from legacy.test_rgw_object_lock import ObjectLockTester
 
 pytestmark = pytest.mark.slow
 

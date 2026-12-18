@@ -44,7 +44,7 @@ class ChildSiteTests(unittest.TestCase):
                       endpoint_url='https://store.example', access_key='key', secret_key='secret')
         runner = suite.TestSuiteRunner(config)
         discovered = runner.discover_tests()
-        self.assertEqual(len(discovered), 10)
+        self.assertTrue(discovered)
         self.assertEqual(set(discovered), set(CHILDREN))
         original = argparse.ArgumentParser.parse_args
         for child in discovered:

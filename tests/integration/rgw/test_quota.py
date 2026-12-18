@@ -1,6 +1,6 @@
 """RGW quota smoke coverage; uses temporary owners and local/admin toolbox access."""
 import pytest
-from test_rgw_quota import CASES, QuotaTester
+from legacy.test_rgw_quota import CASES, QuotaTester
 
 
 @pytest.mark.parametrize("scope,limit", CASES)

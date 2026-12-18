@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from test_rgw_account_iam_policies import OCPRGWAccountManager, RGWAccountIAMTest
+from legacy.test_rgw_account_iam_policies import OCPRGWAccountManager, RGWAccountIAMTest
 
 pytestmark = [pytest.mark.ocp]
 

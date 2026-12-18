@@ -14,13 +14,15 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-# Ensure legacy test modules are importable.
 TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-LEGACY_DIR = TESTS_DIR.parent / "legacy"
-if str(LEGACY_DIR) not in sys.path:
-    sys.path.append(str(LEGACY_DIR))
+REPO_ROOT = TESTS_DIR.parent
+LEGACY_DIR = REPO_ROOT / "legacy"
+# Expose the legacy package and its standalone dependencies. Pytest can prepend
+# tests/ again during collection, so wrappers must import scripts as legacy.*.
+for directory in (str(REPO_ROOT), str(TESTS_DIR), str(LEGACY_DIR)):
+    if directory in sys.path:
+        sys.path.remove(directory)
+    sys.path.insert(0, directory)
 
 from helpers.credentials import create_rgw_user_ocp, delete_rgw_user_ocp, generate_user_id
 from helpers.ocp_discovery import (
@@ -328,7 +330,7 @@ def vault_stack(request, rgw_config, ocp_session):
         return
 
     pytest.importorskip("boto3")
-    from test_rgw_sse_s3_vault import OCPVaultManager
+    from legacy.test_rgw_sse_s3_vault import OCPVaultManager
 
     if not rgw_config.ocp_mode or ocp_session is None:
         pytest.skip("Vault OCP setup requires --ocp-mode")

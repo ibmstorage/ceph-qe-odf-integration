@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from rgw_operations import (
+from legacy.rgw_operations import (
     create_bucket_boto3,
     create_s3_client,
     get_object_boto3,

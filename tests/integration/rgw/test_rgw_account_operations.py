@@ -6,7 +6,7 @@ from argparse import Namespace
 
 import pytest
 
-from rgw_account_operations import run_workflow
+from legacy.rgw_account_operations import run_workflow
 
 pytestmark = [pytest.mark.workflow, pytest.mark.ocp]
 

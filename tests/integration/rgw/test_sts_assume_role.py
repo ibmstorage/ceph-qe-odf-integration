@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from test_rgw_sts_assume_role import STSRoleTest
+from legacy.test_rgw_sts_assume_role import STSRoleTest
 
 pytestmark = [pytest.mark.sts, pytest.mark.ocp]
 

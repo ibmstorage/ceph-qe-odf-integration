@@ -108,19 +108,33 @@ class Build14RegressionTests(unittest.TestCase):
         self.assertEqual(command[command.index('--account-id') + 1], account_id)
         self.assertEqual(manager.created_accounts, [])
 
-    def test_sns_malformed_publish_error_is_reported_and_topic_deleted(self):
+    def test_sns_malformed_notification_error_is_reported_and_topic_deleted(self):
         tester = iam.RGWAccountIAMTest.__new__(iam.RGWAccountIAMTest)
         tester.created_topics = []
+        tester.created_buckets = []
         sns = Mock()
         sns.create_topic.return_value = {'TopicArn': 'arn:aws:sns:zg:account:topic'}
         sns.list_topics.return_value = {'Topics': []}
-        sns.publish.side_effect = iam.ClientError({'ResponseMetadata': {'HTTPStatusCode': 400, 'RequestId': 'request-14'}}, 'Publish')
+        s3 = Mock()
+        # Fail notification setup, then allow the finally block to clear it.
+        s3.put_bucket_notification_configuration.side_effect = [
+            iam.ClientError({'ResponseMetadata': {'HTTPStatusCode': 400, 'RequestId': 'request-14'}},
+                            'PutBucketNotificationConfiguration'),
+            {},
+        ]
         with patch.object(tester, '_get_sns_client', return_value=sns), \
+             patch.object(tester, '_get_s3_client', return_value=s3), \
              self.assertLogs(iam.log, level='WARNING') as logs:
             result = tester.test_sns_operations({}, 'test-user')
-        self.assertFalse(result['publish'])
+        self.assertFalse(result['subscribe_notification'])
+        self.assertFalse(result['emit_object_event'])
         self.assertTrue(result['delete_topic'])
+        sns.publish.assert_not_called()
         sns.delete_topic.assert_called_once()
+        s3.delete_bucket.assert_called_once()
+        self.assertEqual(s3.put_bucket_notification_configuration.call_args.kwargs['NotificationConfiguration'], {})
+        self.assertEqual(tester.created_buckets, [])
+        self.assertEqual(tester.created_topics, [])
         self.assertIn('HTTP=400', '\n'.join(logs.output))
         self.assertIn('request-14', '\n'.join(logs.output))
         self.assertEqual(iam.results_exit_code([result]), 1)

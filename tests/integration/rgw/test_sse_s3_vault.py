@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from test_rgw_sse_s3_vault import SSES3VaultTest, VaultClient
+from legacy.test_rgw_sse_s3_vault import SSES3VaultTest, VaultClient
 
 pytestmark = [pytest.mark.vault, pytest.mark.ocp, pytest.mark.destructive, pytest.mark.slow]
 

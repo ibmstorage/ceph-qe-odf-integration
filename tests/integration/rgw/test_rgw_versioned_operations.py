@@ -5,7 +5,7 @@ from argparse import Namespace
 
 import pytest
 
-from rgw_versioned_operations import run_versioning_workflow
+from legacy.rgw_versioned_operations import run_versioning_workflow
 
 pytestmark = [pytest.mark.workflow, pytest.mark.ocp, pytest.mark.slow]
 
