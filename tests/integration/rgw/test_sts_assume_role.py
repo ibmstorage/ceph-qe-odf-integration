@@ -78,6 +78,9 @@ def test_assume_role_policies(sts_tester, policy_key):
 
 
 @pytest.mark.keycloak
+@pytest.mark.skip(
+    reason="Temporarily disabled: Keycloak client creation returned HTTP 502 in Jenkins build #35"
+)
 def test_assume_role_with_web_identity(sts_tester, request):
     if request.config.getoption("--skip-sts-web-identity"):
         pytest.skip("WebIdentity tests skipped or Keycloak unavailable")
